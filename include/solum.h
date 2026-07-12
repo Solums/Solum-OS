@@ -41,10 +41,8 @@
 #define FEA_VER         0
 #define PAT_VER         0
 #define DEV_STATE       DEV_ALPHA
-#define DEV_NUM         1               // alpha[1-N]/beta[1-N]/rc[1-N]
+#define DEV_NUM         2               // alpha[1-N]/beta[1-N]/rc[1-N]
 
-#define TTY_BUFFER_SIZE 4096  
-#define MAX_SERIAL_DEVS 4    
 
 #define LOG_SHOW_LEVEL  7
 // YOU CAN ONLY MODIFY THERE SAFELY

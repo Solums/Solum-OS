@@ -27,4 +27,9 @@ void outb(uint16_t port, uint8_t value);
 uint8_t inb(uint16_t port);
 uint16_t inw(uint16_t port);
 
+/* Wait for a very short period (~1 microsecond) by writing a throwaway
+ * byte to port 0x80. Used to give slow ISA devices time to react
+ * between consecutive outb() commands. */
+void io_wait(void);
+
 #endif

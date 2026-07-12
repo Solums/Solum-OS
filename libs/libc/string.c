@@ -267,7 +267,7 @@ void *memchr(const void *s, int c, size_t n) {
 #endif
 #define ONES ((size_t)-1 / UCHAR_MAX)
 #define HIGHS (ONES * (UCHAR_MAX / 2 + 1))
-#define HASZERO(x) ((x) - ONES & ~(x) & HIGHS)
+#define HASZERO(x) (((x) - ONES) & ~(x) & HIGHS)
 
     if (n >= 8) {
         size_t *w = (size_t *)ptr;
@@ -745,4 +745,211 @@ char *strtok(char *str, const char *delim, char **saveptr) {
     
     *saveptr = NULL;
     return token;
+}
+/* =============================================================
+ * Extensions added in the Solum OS libc refresh.
+ * ============================================================= */
+
+/* strdup/strndup need the kernel heap. We declare the prototype
+ * through a forward include rather than depending on kmalloc.h here,
+ * to keep the libc layer independent of the kernel. */
+extern void *kmalloc(size_t size);
+extern void  kfree(void *ptr);
+
+char *strdup(const char *s) {
+    if (!s) return NULL;
+    size_t n = strlen(s) + 1;
+    char *p = (char *)kmalloc(n);
+    if (!p) return NULL;
+    memcpy(p, s, n);
+    return p;
+}
+
+char *strndup(const char *s, size_t n) {
+    if (!s) return NULL;
+    size_t len = strnlen(s, n);
+    char *p = (char *)kmalloc(len + 1);
+    if (!p) return NULL;
+    memcpy(p, s, len);
+    p[len] = '\0';
+    return p;
+}
+
+size_t strnlen(const char *s, size_t max) {
+    size_t i = 0;
+    while (i < max && s[i]) i++;
+    return i;
+}
+
+int strcasecmp(const char *s1, const char *s2) {
+    const unsigned char *a = (const unsigned char *)s1;
+    const unsigned char *b = (const unsigned char *)s2;
+    while (*a && *b) {
+        int ca = (*a >= 'A' && *a <= 'Z') ? *a + 32 : *a;
+        int cb = (*b >= 'A' && *b <= 'Z') ? *b + 32 : *b;
+        if (ca != cb) return ca - cb;
+        a++; b++;
+    }
+    return *a - *b;
+}
+
+int strncasecmp(const char *s1, const char *s2, size_t n) {
+    const unsigned char *a = (const unsigned char *)s1;
+    const unsigned char *b = (const unsigned char *)s2;
+    for (size_t i = 0; i < n; i++) {
+        int ca = (a[i] >= 'A' && a[i] <= 'Z') ? a[i] + 32 : a[i];
+        int cb = (b[i] >= 'A' && b[i] <= 'Z') ? b[i] + 32 : b[i];
+        if (ca != cb) return ca - cb;
+        if (!a[i]) return 0;
+    }
+    return 0;
+}
+
+char *strchrnul(const char *s, int c) {
+    while (*s && *s != (char)c) s++;
+    return (char *)s;
+}
+
+size_t strlcpy(char *dest, const char *src, size_t dlen) {
+    size_t slen = strlen(src);
+    if (dlen) {
+        size_t copy = slen < dlen - 1 ? slen : dlen - 1;
+        memcpy(dest, src, copy);
+        dest[copy] = '\0';
+    }
+    return slen;
+}
+
+size_t strlcat(char *dest, const char *src, size_t dlen) {
+    size_t dcur = strnlen(dest, dlen);
+    if (dcur == dlen) return dcur + strlen(src);
+    return dcur + strlcpy(dest + dcur, src, dlen - dcur);
+}
+
+char *strncat(char *dest, const char *src, size_t n) {
+    char *p = dest + strlen(dest);
+    size_t i = 0;
+    while (*src && i < n) {
+        *p++ = *src++;
+        i++;
+    }
+    *p = '\0';
+    return dest;
+}
+
+size_t strspn(const char *s, const char *accept) {
+    const char *p = s;
+    while (*p) {
+        const char *a = accept;
+        bool found = false;
+        while (*a) { if (*a == *p) { found = true; break; } a++; }
+        if (!found) break;
+        p++;
+    }
+    return (size_t)(p - s);
+}
+
+size_t strcspn(const char *s, const char *reject) {
+    const char *p = s;
+    while (*p) {
+        const char *r = reject;
+        while (*r) { if (*r == *p) return (size_t)(p - s); r++; }
+        p++;
+    }
+    return (size_t)(p - s);
+}
+
+char *strpbrk(const char *s, const char *accept) {
+    const char *p = s;
+    while (*p) {
+        const char *a = accept;
+        while (*a) { if (*a == *p) return (char *)p; a++; }
+        p++;
+    }
+    return NULL;
+}
+
+char *strsep(char **strp, const char *delim) {
+    char *s = *strp;
+    if (!s) return NULL;
+    char *end = s + strcspn(s, delim);
+    if (*end) {
+        *end++ = '\0';
+        *strp = end;
+    } else {
+        *strp = NULL;
+    }
+    return s;
+}
+
+char *strcasestr(const char *haystack, const char *needle) {
+    if (!*needle) return (char *)haystack;
+    size_t nl = strlen(needle);
+    for (; *haystack; haystack++) {
+        if (strncasecmp(haystack, needle, nl) == 0) return (char *)haystack;
+    }
+    return NULL;
+}
+
+const void *memrchr(const void *s, int c, size_t n) {
+    const unsigned char *p = (const unsigned char *)s + n;
+    while (n--) {
+        p--;
+        if (*p == (unsigned char)c) return p;
+    }
+    return NULL;
+}
+
+size_t memchr2(const void *s, int c1, int c2, size_t n) {
+    const unsigned char *p = (const unsigned char *)s;
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == (unsigned char)c1 || p[i] == (unsigned char)c2) return i;
+    }
+    return n;
+}
+
+const void *memmem(const void *haystack, size_t hlen,
+                   const void *needle,   size_t nlen) {
+    if (nlen == 0) return haystack;
+    if (nlen > hlen) return NULL;
+    const unsigned char *h = (const unsigned char *)haystack;
+    const unsigned char *n = (const unsigned char *)needle;
+    for (size_t i = 0; i + nlen <= hlen; i++) {
+        if (h[i] == n[0] && memcmp(h + i, n, nlen) == 0) return h + i;
+    }
+    return NULL;
+}
+
+unsigned long strtoul(const char *str, char **endptr, int base) {
+    const char *p = str;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+
+    bool neg = false;
+    if (*p == '+') p++;
+    else if (*p == '-') { neg = true; p++; }
+
+    if ((base == 0 || base == 16) &&
+        p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        p += 2;
+        base = 16;
+    } else if ((base == 0 || base == 8) && p[0] == '0') {
+        base = 8;
+        p++;
+    } else if (base == 0) {
+        base = 10;
+    }
+
+    unsigned long v = 0;
+    while (*p) {
+        int d;
+        if (*p >= '0' && *p <= '9') d = *p - '0';
+        else if (*p >= 'a' && *p <= 'z') d = *p - 'a' + 10;
+        else if (*p >= 'A' && *p <= 'Z') d = *p - 'A' + 10;
+        else break;
+        if (d >= base) break;
+        v = v * base + (unsigned long)d;
+        p++;
+    }
+    if (endptr) *endptr = (char *)p;
+    return neg ? (unsigned long)(-(long)v) : v;
 }

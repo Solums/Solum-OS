@@ -55,7 +55,7 @@ void itoa(int64_t value, char *str, unsigned base, size_t size) {
         return;
     }
 
-    static char buf[68];
+    char buf[68];  /* reentrancy-safe: stack-local, not static */
     int i = 0;
     unsigned negative = 0;
     uint64_t u;
@@ -108,7 +108,7 @@ void uitoa(uint64_t value, char *str, unsigned base, size_t size)
         return;
     }
 
-    static char buf[68];
+    char buf[68];  /* reentrancy-safe: stack-local, not static */
     int i = 0;
 
     if (value == 0) {
