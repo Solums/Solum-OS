@@ -1,18 +1,18 @@
 /*
  * Copyright (C) 2025 Roy Roy123ty@hotmail.com
- * 
+ *
  * This file is part of Solum OS
- * 
+ *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
- * 
+ *
  * This program is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
- * 
+ *
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
@@ -56,11 +56,11 @@ static int printk_with_level(int level, const char *format, va_list args)
     return (int)total;
 }
 
-void logk(const char *format, ...) 
+void logk(const char *format, ...)
 {
     int level = 6;
     const char *p = format;
-    
+
     if (*p == '<') {
         p++;
         int v = 0;
@@ -73,7 +73,7 @@ void logk(const char *format, ...)
         if (got && *p == '>') {
             level = v;
             p++;
-            format = p; 
+            format = p;
         }
     }
 
@@ -82,8 +82,5 @@ void logk(const char *format, ...)
         va_start(args, format);
         printk_with_level(level, format, args);
         va_end(args);
-    } else {
-        return;
     }
-    
 }

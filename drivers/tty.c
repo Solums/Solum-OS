@@ -1,20 +1,41 @@
 /*
  * Copyright (C) 2025 Roy Roy123ty@hotmail.com
- * 
+ *
  * This file is part of Solum OS
- * 
+ *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
- * 
+ *
  * This program is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
- * 
+ *
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/*
+ * TTY subsystem.
+ *
+ * Design:
+ *   - One ring buffer per console (we only have one console, but the
+ *     ring is sized as a power of two so (head/tail) mod uses & instead
+ *     of %, which compiles to a single AND instruction).
+ *   - Outputs are dispatched to a list of "sinks": the framebuffer
+ *     (x86_64 only) and any number of serial ports.
+ *   - All output is serialised through one spinlock so concurrent
+ *     printk() calls from interrupt handlers don't corrupt the ring.
+ *   - A small set of ANSI helpers (tty_set_color / tty_reset_color)
+ *     let printk consumers emit coloured output without knowing the
+ *     escape sequences.
+ *
+ * The console= kernel cmdline chooses which sinks are active. If no
+ * console= is given, the kernel falls back to:
+ *     x86_64:        tty0 + ttyS0
+ *     aarch64/rv64:  the DT-probed UART
  */
 
 #include "solum.h"
@@ -34,60 +55,115 @@
 #define CMDLINE_CONSOLE_PREFIX "console="
 #define CMDLINE_CONSOLE_PREFIX_LEN 8
 
+/* Must be a power of two. */
+#define TTY_RING_MASK (TTY_BUFFER_SIZE - 1)
+
 static volatile int tty_lock = 0;
 static bool out_screen = false;
 static bool out_serial[MAX_SERIAL_DEVS] = {0};
-static const uintptr_t serial_ports[MAX_SERIAL_DEVS] = {
+
+static serial_port_t serial_ports[MAX_SERIAL_DEVS] = {
+#ifdef __x86_64__
     SERIAL_COM1, SERIAL_COM2, SERIAL_COM3, SERIAL_COM4
+#else
+    SERIAL_PORT_NONE, SERIAL_PORT_NONE, SERIAL_PORT_NONE, SERIAL_PORT_NONE
+#endif
 };
 
+/* Power-of-two ring buffer. */
 static struct {
-    char data[TTY_BUFFER_SIZE];
-    size_t head;                   
-    size_t tail;                 
-    bool flush_on_newline;
-    bool buffer_full;             
-} tty_ring_buffer = {.head = 0, .tail = 0, .flush_on_newline = true, .buffer_full = false};
+    char  data[TTY_BUFFER_SIZE];
+    size_t head;
+    size_t tail;
+    bool  flush_on_newline;
+    bool  buffer_full;
+} tty_ring = { .head = 0, .tail = 0, .flush_on_newline = true, .buffer_full = false };
 
-static inline void tty_lock_acquire();
-static inline void tty_lock_release();
-#ifdef __x86_64__
-static void tty_output_char_screen(char c);
-#endif
-static void tty_parse_cmdline(const char *cmdline);
-static void tty_init_devices();
-static void tty_flush_buffer();
-static void tty_buffer_putc(char c);
-static void tty_buffer_puts(const char *s);
-static int tty_device_amount ();
+/* -------- lock helpers -------- */
 
-static inline void tty_lock_acquire() {
+static inline void tty_lock_acquire(void) {
     while (atomic_exchange_int(&tty_lock, 1)) {
         pause();
     }
 }
 
-static inline void tty_lock_release() {
+static inline void tty_lock_release(void) {
     atomic_store_release_int(&tty_lock, 0);
 }
 
+/* Forward decl: tty_buffer_putc() calls tty_flush_buffer() when the
+ * ring fills or a newline is seen. */
+static void tty_flush_buffer(void);
+
+/* -------- screen sink (x86_64 framebuffer) -------- */
+
 #ifdef __x86_64__
+/* Minimal ANSI escape parser state for the framebuffer. */
+static int ansi_state = 0;  /* 0=normal, 1=ESC, 2=CSI */
+
 static void tty_output_char_screen(char c) {
+    /* Handle ANSI escape sequences (ESC [ ... final byte). */
+    if (ansi_state == 0 && c == 0x1B) {
+        ansi_state = 1;
+        return;
+    }
+    if (ansi_state == 1) {
+        if (c == '[') { ansi_state = 2; return; }
+        /* Non-CSL escape — ignore. */
+        ansi_state = 0;
+        return;
+    }
+    if (ansi_state == 2) {
+        /* CSI: collect parameters until a final byte (0x40..0x7E). */
+        if (c >= 0x40 && c <= 0x7E) {
+            if (c == 'J') {
+                /* [2J = clear screen, [J = clear to end */
+                screen_clear(VIDEO_BLACK);
+                cursor_x = SCREEN_MARGIN;
+                cursor_y = SCREEN_MARGIN;
+            } else if (c == 'H') {
+                /* [H = cursor home */
+                cursor_x = SCREEN_MARGIN;
+                cursor_y = SCREEN_MARGIN;
+            } else if (c == 'K') {
+                /* [K = clear to end of line — not fully implemented */
+            }
+            ansi_state = 0;
+        }
+        /* Parameter bytes (0x30..0x3F) and intermediate bytes (0x20..0x2F)
+         * are consumed silently. */
+        return;
+    }
+
     if (c == '\n') {
         cursor_x = SCREEN_MARGIN;
         print_newline();
         return;
     }
-
-    if (c < 32 || c >= 127) {
-        screen_putc('?', cursor_x, cursor_y, VIDEO_WHITE);
-        cursor_x += CHAR_W;
+    if (c == '\r') {
+        cursor_x = SCREEN_MARGIN;
         return;
     }
-    
+    if (c == '\b') {
+        if (cursor_x > SCREEN_MARGIN) {
+            cursor_x -= CHAR_W;
+            screen_putc(' ', cursor_x, cursor_y, VIDEO_WHITE);
+        }
+        return;
+    }
+    if (c == '\t') {
+        cursor_x += CHAR_W * 4;
+        if (cursor_x > screen_width - SCREEN_MARGIN - CHAR_W) {
+            cursor_x = SCREEN_MARGIN;
+            print_newline();
+        }
+        return;
+    }
+    if (c < 32 || c >= 127) {
+        return;  /* silently drop other control chars */
+    }
     screen_putc(c, cursor_x, cursor_y, VIDEO_WHITE);
     cursor_x += CHAR_W;
-    
     if (cursor_x > screen_width - SCREEN_MARGIN - CHAR_W) {
         cursor_x = SCREEN_MARGIN;
         print_newline();
@@ -95,75 +171,89 @@ static void tty_output_char_screen(char c) {
 }
 #endif
 
+/* -------- ring buffer -------- */
+
+static inline size_t ring_used(void) {
+    if (tty_ring.buffer_full) return TTY_BUFFER_SIZE;
+    return (tty_ring.head - tty_ring.tail) & TTY_RING_MASK;
+}
+
+static inline void ring_push(char c) {
+    tty_ring.data[tty_ring.head] = c;
+    tty_ring.head = (tty_ring.head + 1) & TTY_RING_MASK;
+    if (tty_ring.head == tty_ring.tail) tty_ring.buffer_full = true;
+}
+
+static inline char ring_pop(void) {
+    char c = tty_ring.data[tty_ring.tail];
+    tty_ring.tail = (tty_ring.tail + 1) & TTY_RING_MASK;
+    tty_ring.buffer_full = false;
+    return c;
+}
+
 static void tty_buffer_putc(char c) {
-    if (tty_ring_buffer.buffer_full) {
-        tty_flush_buffer(); 
+    if (tty_ring.buffer_full) {
+        tty_flush_buffer();
     }
-    
-    tty_ring_buffer.data[tty_ring_buffer.head] = c;
-    tty_ring_buffer.head = (tty_ring_buffer.head + 1) % TTY_BUFFER_SIZE;
-    
-    tty_ring_buffer.buffer_full = (tty_ring_buffer.head == tty_ring_buffer.tail);
-    
-    if (tty_ring_buffer.flush_on_newline && c == '\n') {
+    ring_push(c);
+    if (tty_ring.flush_on_newline && c == '\n') {
         tty_flush_buffer();
     }
 }
 
 static void tty_buffer_puts(const char *s) {
     if (!s) return;
-    
     while (*s) {
-        tty_buffer_putc(*s);
-        s++;
+        tty_buffer_putc(*s++);
     }
 }
 
-static void tty_flush_buffer() {
-    if (!tty_ring_buffer.buffer_full && tty_ring_buffer.head == tty_ring_buffer.tail) {
+static void tty_flush_buffer(void) {
+    if (!tty_ring.buffer_full && tty_ring.head == tty_ring.tail) {
         return;
     }
-    
-    size_t chars_to_flush;
-    if (tty_ring_buffer.buffer_full) {
-        chars_to_flush = TTY_BUFFER_SIZE;
-    } else if (tty_ring_buffer.head >= tty_ring_buffer.tail) {
-        chars_to_flush = tty_ring_buffer.head - tty_ring_buffer.tail;
-    } else {
-        chars_to_flush = TTY_BUFFER_SIZE - tty_ring_buffer.tail + tty_ring_buffer.head;
-    }
-    
-    for (size_t i = 0; i < chars_to_flush; i++) {
-        char c = tty_ring_buffer.data[tty_ring_buffer.tail];
-        
+    size_t n = ring_used();
+    for (size_t i = 0; i < n; i++) {
+        char c = ring_pop();
+
         for (int s = 0; s < MAX_SERIAL_DEVS; s++) {
-            if (out_serial[s]) {
+            if (out_serial[s] && serial_ports[s] != SERIAL_PORT_NONE) {
                 serial_putc(c, serial_ports[s]);
             }
         }
-
 #ifdef __x86_64__
         if (out_screen && c) {
             tty_output_char_screen(c);
         }
 #endif
-        
-        tty_ring_buffer.tail = (tty_ring_buffer.tail + 1) % TTY_BUFFER_SIZE;
     }
-    
-    tty_ring_buffer.buffer_full = false;
 }
 
+/* -------- cmdline parsing -------- */
+
 static void tty_parse_cmdline(const char *cmdline) {
-    if (!cmdline) return;
-    
+#if !defined(__x86_64__)
+    /* DT-driven architectures: probe the console UART up-front so
+     * the fallback below has something to fall back to. */
+    if (serial_ports[0] == SERIAL_PORT_NONE) {
+        serial_ports[0] = serial_probe();
+    }
+#endif
+
+    if (!cmdline) {
+#if !defined(__x86_64__)
+        if (serial_ports[0] != SERIAL_PORT_NONE) out_serial[0] = true;
+#endif
+        return;
+    }
+
     size_t len = strlen(cmdline);
     const char *ptr = cmdline;
- 
+
     while (ptr < cmdline + len) {
         const char *console_pos = strstr(ptr, CMDLINE_CONSOLE_PREFIX);
         if (!console_pos) break;
-        
+
         ptr = console_pos + CMDLINE_CONSOLE_PREFIX_LEN;
 
         const char *param_end = ptr;
@@ -173,158 +263,129 @@ static void tty_parse_cmdline(const char *cmdline) {
         while (device_start < param_end) {
             const char *comma = device_start;
             while (comma < param_end && *comma != ',') comma++;
-            
+
             size_t device_len = comma - device_start;
             if (device_len > 0 && device_len < CONSOLE_DEVICE_MAX_LEN) {
                 char device[CONSOLE_DEVICE_MAX_LEN];
                 memcpy(device, device_start, device_len);
                 device[device_len] = '\0';
-                
+
                 if (strcmp(device, "tty0") == 0) {
                     out_screen = true;
                 } else if (strncmp(device, "ttyS", 4) == 0) {
                     const char *num_str = device + 4;
                     int port_num = 0;
-                    
                     while (*num_str >= '0' && *num_str <= '9') {
                         port_num = port_num * 10 + (*num_str - '0');
                         num_str++;
                     }
-                    
-                    if (port_num >= 0 && port_num < MAX_SERIAL_DEVS) {
+                    if (port_num >= 0 && port_num < MAX_SERIAL_DEVS &&
+                        serial_ports[port_num] != SERIAL_PORT_NONE) {
                         out_serial[port_num] = true;
                     }
                 }
             }
-            
             device_start = comma + (*comma == ',' ? 1 : 0);
         }
-        
         ptr = param_end;
     }
 
-    
+    /* Fallback if nothing was specified. */
 #ifdef __x86_64__
-bool any = out_screen;
-for (int i = 0; i < MAX_SERIAL_DEVS; i++) {
-    if (out_serial[i]) {
-        any = true;
-        break;
-    }
-}
-if (!any) {
-    out_screen = true;
-    out_serial[0] = true;
-}
+    bool any = out_screen;
 #else
-bool any = false;
-for (int i = 0; i < MAX_SERIAL_DEVS; i++) {
-    if (out_serial[i]) {
-        any = true;
-        break;
-    }
-}
-if (!any) {
-    out_serial[0] = true;
-}
+    bool any = false;
 #endif
-    }
-
-static void tty_init_devices() {
-#ifdef __x86_64__
-    if (out_screen) {
-        screen_init();
-    }
-#endif
-    
     for (int i = 0; i < MAX_SERIAL_DEVS; i++) {
-        if (out_serial[i]) {
+        if (out_serial[i]) { any = true; break; }
+    }
+    if (!any) {
+#ifdef __x86_64__
+        out_screen = true;
+#endif
+        if (serial_ports[0] != SERIAL_PORT_NONE) out_serial[0] = true;
+    }
+}
+
+static void tty_init_devices(void) {
+#ifdef __x86_64__
+    if (out_screen) screen_init();
+#endif
+    for (int i = 0; i < MAX_SERIAL_DEVS; i++) {
+        if (out_serial[i] && serial_ports[i] != SERIAL_PORT_NONE) {
             serial_init(serial_ports[i]);
             serial_putc('\n', serial_ports[i]);
         }
     }
 }
 
-static int tty_device_amount () {
+static int tty_device_amount(void) {
     unsigned int j = 0;
     for (int i = 0; i < MAX_SERIAL_DEVS; i++) {
-        if (out_serial[i]) {
-            j++;
-        }
+        if (out_serial[i] && serial_ports[i] != SERIAL_PORT_NONE) j++;
     }
-
-    if (out_screen) {
-        return (unsigned) (1 + j);
-    } else if (!out_screen) {
-        return (unsigned) j;
-    } else {
-        halt();
-    }
+    return out_screen ? (int)(1 + j) : (int)j;
 }
 
-void tty_init() {
-    const char *cmdline = get_cmdline();
-
-    tty_parse_cmdline(cmdline);
-
+void tty_init(void) {
+    tty_parse_cmdline(get_cmdline());
     tty_init_devices();
-
-    logk(KERN_INFO"TTY: Device initialized\n");
-    logk(KERN_INFO"TTY: %d Devices enabled\n", tty_device_amount());
-
+    logk(KERN_INFO "TTY: Device initialized\n");
+    logk(KERN_INFO "TTY: %d Devices enabled\n", tty_device_amount());
 }
+
+/* -------- public output API -------- */
 
 int tty_putc(char c) {
     tty_lock_acquire();
-    
     tty_buffer_putc(c);
-    
     tty_lock_release();
     return 1;
 }
 
 int tty_write(const char *buf, size_t len) {
     if (!buf || len == 0) return 0;
-    
     tty_lock_acquire();
-    
-    for (size_t i = 0; i < len; i++) {
-        tty_buffer_putc(buf[i]);
-    }
-    
+    for (size_t i = 0; i < len; i++) tty_buffer_putc(buf[i]);
     tty_lock_release();
     return (int)len;
 }
 
 int tty_puts(const char *s) {
     if (!s) return 0;
-    
     tty_lock_acquire();
-    
     tty_buffer_puts(s);
-    
     tty_lock_release();
-    return strlen(s);
+    return (int)strlen(s);
 }
 
-void tty_flush() {
+void tty_flush(void) {
     tty_lock_acquire();
     tty_flush_buffer();
     tty_lock_release();
 }
 
-size_t tty_buffer_usage() {
+size_t tty_buffer_usage(void) {
     tty_lock_acquire();
-    size_t usage;
-    
-    if (tty_ring_buffer.buffer_full) {
-        usage = TTY_BUFFER_SIZE;
-    } else if (tty_ring_buffer.head >= tty_ring_buffer.tail) {
-        usage = tty_ring_buffer.head - tty_ring_buffer.tail;
-    } else {
-        usage = TTY_BUFFER_SIZE - tty_ring_buffer.tail + tty_ring_buffer.head;
-    }
-    
+    size_t usage = ring_used();
     tty_lock_release();
     return usage;
+}
+
+/* -------- ANSI color helpers -------- */
+
+static const char *const ansi_colors[] = {
+    "\x1b[30m", "\x1b[31m", "\x1b[32m", "\x1b[33m",
+    "\x1b[34m", "\x1b[35m", "\x1b[36m", "\x1b[37m",
+    "\x1b[90m", "\x1b[91m", "\x1b[92m", "\x1b[93m",
+    "\x1b[94m", "\x1b[95m", "\x1b[96m", "\x1b[97m",
+};
+
+void tty_set_color(tty_color_t color) {
+    if (color < 0 || color >= TTY_COLOR_COUNT) return;
+    tty_puts(ansi_colors[color]);
+}
+
+void tty_reset_color(void) {
+    tty_puts(ANSI_DEFA);
 }

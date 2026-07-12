@@ -60,6 +60,8 @@ void screen_putc(char c, uint32_t x, uint32_t y, uint32_t color) {
         for (int col = 0; col < 8; col++) {
             if (byte & (1 << (7 - col))) {
                 put_pixel(x + col, y + row, color);
+            } else {
+                put_pixel(x + col, y + row, VIDEO_BLACK);
             }
         }
     }

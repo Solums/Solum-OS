@@ -64,6 +64,7 @@ $(ISO): $(KELF) arch/$(ARCH)/limine.conf
 	@cd build/isodir/Solum && if [ -e "slkrnl_AA64.elf" ] || [ -e "slkrnl_RC64.elf" ] || [ -e "slkrnl_x64.elf" ]; then rm *.elf; fi
 	@cp $(KELF) build/isodir/Solum
 	@cp arch/$(ARCH)/limine.conf build/isodir/limine
+	@if [ -f "assets/initramfs.cpio" ]; then cp assets/initramfs.cpio build/isodir/Solum; fi
 	@xorriso -as mkisofs -R -r -J -b \
 	limine/limine-bios-cd.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
 	-hfsplus -apm-block-size 2048 --efi-boot limine/limine-uefi-cd.bin \
