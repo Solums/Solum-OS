@@ -155,6 +155,9 @@ extern task_t *current_task;
 /* Find a task by PID. */
 task_t *task_lookup(uint64_t pid);
 
+/* Task table (for procfs iteration). */
+extern task_t task_table[MAX_TASKS];
+
 /* Allocate / free a file descriptor in the current task's fd table. */
 int  task_alloc_fd(struct vnode *v, int flags, uint64_t offset);
 void task_free_fd(int fd);

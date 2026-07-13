@@ -145,6 +145,24 @@ void screen_scroll(uint32_t scroll_px, uint32_t color) {
     }
 }
 
+/* Draw a short underline cursor at the current cursor position. */
+void screen_draw_cursor() {
+    if (!framebuffer_addr || stride == 0) return;
+    for (int col = 0; col < CHAR_WIDTH; col++) {
+        put_pixel(cursor_x + col, cursor_y + CHAR_HEIGHT - 1, VIDEO_WHITE);
+        put_pixel(cursor_x + col, cursor_y + CHAR_HEIGHT - 2, VIDEO_WHITE);
+    }
+}
+
+/* Erase the cursor (restore background). */
+void screen_erase_cursor() {
+    if (!framebuffer_addr || stride == 0) return;
+    for (int col = 0; col < CHAR_WIDTH; col++) {
+        put_pixel(cursor_x + col, cursor_y + CHAR_HEIGHT - 1, VIDEO_BLACK);
+        put_pixel(cursor_x + col, cursor_y + CHAR_HEIGHT - 2, VIDEO_BLACK);
+    }
+}
+
 void print_newline() {
     cursor_y += CHAR_H;
 

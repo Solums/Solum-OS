@@ -198,27 +198,79 @@ int64_t syscall_dispatch(uint64_t nr, struct syscall_frame *frame) {
         case SYS_CHDIR:
             if (current_task) {
                 const char *path = (const char *)frame->args[0];
-                /* Simple: just copy if absolute, or append if relative. */
-                if (path && path[0] == '/') {
-                    strcpy(current_task->cwd, path);
-                    ret = 0;
-                } else if (path) {
-                    /* Append to cwd. */
+                if (!path) { ret = -1; break; }
+
+                /* Build the new path: absolute replaces cwd, relative
+                 * appends to cwd. Then normalize ".." components. */
+                static char newcwd[256];
+                if (path[0] == '/') {
+                    strcpy(newcwd, path);
+                } else {
                     size_t cl = strlen(current_task->cwd);
                     size_t pl = strlen(path);
-                    if (cl + pl + 1 < sizeof(current_task->cwd)) {
-                        if (current_task->cwd[cl - 1] != '/') {
-                            current_task->cwd[cl] = '/';
-                            cl++;
-                        }
-                        strcpy(current_task->cwd + cl, path);
-                        ret = 0;
-                    } else {
-                        ret = -1;
+                    if (cl + pl + 2 >= sizeof(newcwd)) { ret = -1; break; }
+                    strcpy(newcwd, current_task->cwd);
+                    if (cl > 0 && newcwd[cl - 1] != '/') {
+                        newcwd[cl++] = '/';
                     }
-                } else {
-                    ret = -1;
+                    strcpy(newcwd + cl, path);
                 }
+
+                /* Normalize: resolve "." and ".." components. */
+                /* Parse components, build a stack of directory names. */
+                static char components[32][128];
+                int ncomp = 0;
+                const char *p = newcwd;
+                while (*p == '/') p++;  /* skip leading slashes */
+                while (*p) {
+                    const char *start = p;
+                    while (*p && *p != '/') p++;
+                    size_t len = p - start;
+                    if (len == 0) { if (*p) p++; continue; }
+                    if (len == 1 && start[0] == '.') {
+                        /* skip "." */
+                    } else if (len == 2 && start[0] == '.' && start[1] == '.') {
+                        /* pop last component */
+                        if (ncomp > 0) ncomp--;
+                    } else {
+                        if (ncomp < 32 && len < 128) {
+                            memcpy(components[ncomp], start, len);
+                            components[ncomp][len] = '\0';
+                            ncomp++;
+                        }
+                    }
+                    while (*p == '/') p++;
+                }
+
+                /* Rebuild path. */
+                newcwd[0] = '/';
+                newcwd[1] = '\0';
+                size_t pos = 1;
+                for (int i = 0; i < ncomp; i++) {
+                    size_t clen = strlen(components[i]);
+                    if (pos + clen + 2 >= sizeof(newcwd)) break;
+                    if (pos > 1) newcwd[pos++] = '/';
+                    memcpy(newcwd + pos, components[i], clen);
+                    pos += clen;
+                }
+                newcwd[pos] = '\0';
+                if (pos == 1) { newcwd[0] = '/'; newcwd[1] = '\0'; }
+
+                /* Verify the directory exists before changing cwd. */
+                struct vnode *check = vfs_resolve(newcwd);
+                if (!check) {
+                    ret = -1;
+                    break;
+                }
+                if (check->type != VFS_FT_DIR) {
+                    vfs_release(check);
+                    ret = -1;
+                    break;
+                }
+                vfs_release(check);
+
+                strcpy(current_task->cwd, newcwd);
+                ret = 0;
             } else {
                 ret = -1;
             }
