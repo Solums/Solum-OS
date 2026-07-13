@@ -89,12 +89,43 @@ static int devfs_ioctl(struct file *f, uint32_t cmd, void *arg) {
     return d->ioctl(cmd, arg);
 }
 
+static int devfs_readdir(struct vnode *v, size_t index,
+                         char *name, size_t name_sz, uint8_t *type_out) {
+    if (v->type != VFS_FT_DIR) return -1;
+
+    if (index == 0) {
+        strncpy(name, ".", name_sz - 1);
+        name[name_sz - 1] = '\0';
+        if (type_out) *type_out = VFS_FT_DIR;
+        return 0;
+    }
+    if (index == 1) {
+        strncpy(name, "..", name_sz - 1);
+        name[name_sz - 1] = '\0';
+        if (type_out) *type_out = VFS_FT_DIR;
+        return 0;
+    }
+
+    size_t child_index = index - 2;
+    size_t i = 0;
+    for (struct vnode *c = v->first_child; c; c = c->next_sibling, i++) {
+        if (i == child_index) {
+            strncpy(name, c->name, name_sz - 1);
+            name[name_sz - 1] = '\0';
+            if (type_out) *type_out = c->type;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 static const struct vnode_ops devfs_ops = {
-    .lookup = devfs_lookup,
-    .read   = devfs_read,
-    .write  = devfs_write,
-    .lseek  = devfs_lseek,
-    .ioctl  = devfs_ioctl,
+    .lookup  = devfs_lookup,
+    .read    = devfs_read,
+    .write   = devfs_write,
+    .lseek   = devfs_lseek,
+    .ioctl   = devfs_ioctl,
+    .readdir = devfs_readdir,
 };
 
 /* -------- builtin device callbacks -------- */
@@ -139,8 +170,29 @@ static int devtty_ioctl(uint32_t cmd, void *arg) {
 
 /* /dev/ttyS0 — first serial port. */
 static ssize_t devttyS0_read(void *buf, size_t count) {
-    (void)buf; (void)count;
-    return 0;   /* No RX path yet. */
+    if (count == 0) return 0;
+    char *p = (char *)buf;
+    size_t n = 0;
+    while (n < count) {
+        /* Poll the serial port for incoming data. */
+#ifdef __x86_64__
+        /* Check if data is available: LSR bit 0 (Data Ready). */
+        extern uint8_t inb(uint16_t port);
+        uint8_t lsr = inb(SERIAL_COM1 + 5);
+        if (!(lsr & 0x01)) break;  /* no data */
+        p[n] = inb(SERIAL_COM1);
+#else
+        /* On non-x86, use the DTB-probed UART. */
+        extern serial_port_t serial_default_port(void);
+        serial_port_t port = serial_default_port();
+        if (port == SERIAL_PORT_NONE) break;
+        /* Read from UART data register. */
+        /* TODO: proper UART RX on aarch64/riscv64 */
+        break;
+#endif
+        n++;
+    }
+    return (ssize_t)n;
 }
 static ssize_t devttyS0_write(const void *buf, size_t count) {
 #ifdef __x86_64__
@@ -205,7 +257,17 @@ static int devfs_mount(struct mount *m, void *opts) {
     devfs_register_chardev("null",  devnull_read,  devnull_write,  NULL);
     devfs_register_chardev("zero",  devzero_read,  devzero_write,  NULL);
     devfs_register_chardev("tty",   devtty_read,   devtty_write,   devtty_ioctl);
+    /* Register virtual consoles tty0-tty3 (all proxy to the same
+     * tty device, like Linux where tty0 is the active console). */
+    devfs_register_chardev("tty0",  devtty_read,   devtty_write,   devtty_ioctl);
+    devfs_register_chardev("tty1",  devtty_read,   devtty_write,   devtty_ioctl);
+    devfs_register_chardev("tty2",  devtty_read,   devtty_write,   devtty_ioctl);
+    devfs_register_chardev("tty3",  devtty_read,   devtty_write,   devtty_ioctl);
+    /* Serial ports ttyS0-ttyS3. */
     devfs_register_chardev("ttyS0", devttyS0_read, devttyS0_write, NULL);
+    devfs_register_chardev("ttyS1", devttyS0_read, devttyS0_write, NULL);
+    devfs_register_chardev("ttyS2", devttyS0_read, devttyS0_write, NULL);
+    devfs_register_chardev("ttyS3", devttyS0_read, devttyS0_write, NULL);
     return 0;
 }
 

@@ -212,6 +212,9 @@ static void tty_flush_buffer(void) {
     if (!tty_ring.buffer_full && tty_ring.head == tty_ring.tail) {
         return;
     }
+#ifdef __x86_64__
+    if (out_screen) screen_erase_cursor();
+#endif
     size_t n = ring_used();
     for (size_t i = 0; i < n; i++) {
         char c = ring_pop();
@@ -227,6 +230,9 @@ static void tty_flush_buffer(void) {
         }
 #endif
     }
+#ifdef __x86_64__
+    if (out_screen) screen_draw_cursor();
+#endif
 }
 
 /* -------- cmdline parsing -------- */

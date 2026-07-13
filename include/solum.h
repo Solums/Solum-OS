@@ -40,8 +40,8 @@
 #define MAJ_VER         1
 #define FEA_VER         0
 #define PAT_VER         0
-#define DEV_STATE       DEV_ALPHA
-#define DEV_NUM         2               // alpha[1-N]/beta[1-N]/rc[1-N]
+#define DEV_STATE       DEV_BETA
+#define DEV_NUM         1               // alpha[1-N]/beta[1-N]/rc[1-N]
 
 
 #define LOG_SHOW_LEVEL  7

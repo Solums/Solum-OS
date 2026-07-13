@@ -55,9 +55,9 @@
 
 task_t *current_task = NULL;
 
-static task_t task_table[MAX_TASKS];
+task_t task_table[MAX_TASKS];
 static uint64_t next_pid = 1;
-static uint64_t scheduler_ticks = 0;
+uint64_t scheduler_ticks = 0;
 
 /* Run queue: circular singly-linked list of RUNNABLE/RUNNING tasks. */
 static task_t *run_queue_head = NULL;
@@ -143,7 +143,6 @@ void task_free_fd(int fd) {
 task_t *task_alloc(const char *name) {
     task_t *t = task_slot_alloc();
     if (!t) {
-        printk("PROC: task table full\n");
         return NULL;
     }
     t->state = TASK_UNUSED;
@@ -239,7 +238,6 @@ task_t *task_create_user(const char *name, const void *elf_image, size_t elf_siz
     /* Load the ELF binary into the user address space. */
     uint64_t entry_rip = elf_load(elf_image, elf_size, t->page_table_root);
     if (entry_rip == 0) {
-        printk("PROC: ELF load failed for %s\n", name);
         kfree(t->kernel_stack);
         t->state = TASK_UNUSED;
         return NULL;
@@ -349,8 +347,6 @@ task_t *task_create_user(const char *name, const void *elf_image, size_t elf_siz
 
     run_queue_push(t);
     (void)argv;  /* TODO: push argv onto user stack */
-    logk(KERN_INFO "PROC: created user task %s pid=%llu entry=%lX\n",
-         t->name, t->pid, t->user_rip);
     return t;
 }
 
@@ -362,8 +358,6 @@ void task_exit(int status) {
     }
     current_task->exit_status = status;
     current_task->state = TASK_ZOMBIE;
-    logk(KERN_INFO "PROC: task %s pid=%llu exited with status %d\n",
-         current_task->name, current_task->pid, status);
 
     /* Close all open fds (release vnodes). */
     for (int i = 0; i < TASK_MAX_FDS; i++) {
@@ -476,14 +470,12 @@ void proc_init(void) {
     current_task = idle;
     strcpy(idle->cwd, "/");
 
-    logk(KERN_INFO "PROC: scheduler initialised, idle task pid=0\n");
 }
 
 /* -------- init spawning -------- */
 
 void proc_spawn_init(const void *initramfs, size_t size) {
     if (!initramfs || size == 0) {
-        printk("PROC: no initramfs, skipping init\n");
         return;
     }
 
@@ -491,13 +483,9 @@ void proc_spawn_init(const void *initramfs, size_t size) {
     extern void initramfs_mount(const void *data, size_t size);
     initramfs_mount(initramfs, size);
 
-    /* Look for /System/Tool/sh (the shell). */
+    /* Load the shell from /System/Tool/sh. */
     int fd = vfs_open("/System/Tool/sh", O_RDONLY, 0);
     if (fd < 0) {
-        fd = vfs_open("/System/Tool/shell", O_RDONLY, 0);
-    }
-    if (fd < 0) {
-        logk(KERN_ERR "PROC: no sh found in /System/Tool/\n");
         return;
     }
 
@@ -506,7 +494,6 @@ void proc_spawn_init(const void *initramfs, size_t size) {
     ssize_t n = vfs_read(fd, elf_buf, sizeof(elf_buf));
     vfs_close(fd);
     if (n <= 0) {
-        printk("PROC: failed to read init binary\n");
         return;
     }
 
@@ -514,11 +501,9 @@ void proc_spawn_init(const void *initramfs, size_t size) {
     const char *argv[] = { "shell", NULL };
     task_t *init = task_create_user("shell", elf_buf, (size_t)n, argv);
     if (!init) {
-        printk("PROC: failed to create init task\n");
         return;
     }
 
-    printk("PROC: spawned init (pid=%llu)\n", init->pid);
 }
 
 /* -------- task_exec: run an external program -------- */
@@ -526,12 +511,10 @@ void proc_spawn_init(const void *initramfs, size_t size) {
 int task_exec(const char *path, const char *const argv[]) {
     if (!path || !current_task) return -1;
 
-    logk(KERN_DEBUG "EXEC: attempting '%s'\n", path);
 
     /* Open the ELF file. */
     int fd = vfs_open(path, O_RDONLY, 0);
     if (fd < 0) {
-        logk(KERN_DEBUG "EXEC: '%s' not found (fd=%d)\n", path, fd);
         return -1;
     }
 
@@ -541,16 +524,13 @@ int task_exec(const char *path, const char *const argv[]) {
     ssize_t n = vfs_read(fd, elf_buf, sizeof(elf_buf));
     vfs_close(fd);
     if (n <= 0) {
-        logk(KERN_DEBUG "EXEC: read failed (n=%d)\n", (int)n);
         return -1;
     }
 
-    logk(KERN_DEBUG "EXEC: '%s' loaded %d bytes\n", path, (int)n);
 
     /* Create a new user task as a child of the current task. */
     task_t *child = task_create_user(path, elf_buf, (size_t)n, argv);
     if (!child) {
-        logk(KERN_DEBUG "EXEC: task_create_user failed\n");
         return -1;
     }
     child->parent = current_task;

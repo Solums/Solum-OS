@@ -470,6 +470,15 @@ void vfs_init(void) {
     vfs_mkdir("/System/Tool", 0755);
     vfs_mkdir("/System/Log", 0755);
 
+    /* Create /System/Config/HostName with default value. */
+    {
+        int hfd = vfs_open("/System/Config/HostName", O_WRONLY | O_CREAT, 0644);
+        if (hfd >= 0) {
+            vfs_write(hfd, "solum\n", 6);
+            vfs_close(hfd);
+        }
+    }
+
     vfs_mkdir("/Library", 0755);
     vfs_mkdir("/Application", 0755);
     vfs_mkdir("/Temp", 0755);
@@ -488,6 +497,11 @@ void vfs_init(void) {
 
     /* Mount devfs at /System/Device. */
     vfs_mount("/System/Device", "devfs", NULL);
+
+    /* Mount procfs at /System/Process. */
+    extern void procfs_init(void);
+    procfs_init();
+    vfs_mount("/System/Process", "procfs", NULL);
 
     logk(KERN_INFO "VFS: ready (%u fs types registered)\n", (unsigned)fs_type_count);
 }

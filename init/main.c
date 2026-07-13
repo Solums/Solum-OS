@@ -81,10 +81,6 @@ void kernel_main(void) {
 
     tty_init();
 
-    printk("========================================\n");
-    printk("   Solum OS " VER_FUL "\n");
-    printk("========================================\n\n");
-
     /* Interrupt subsystem first so page faults are caught. */
     interrupt_init();
 
@@ -113,6 +109,8 @@ void kernel_main(void) {
     proc_init();
     arch_syscall_init();
 
+    /* Load initialization configuration. */
+
     /* Find the initramfs module and spawn PID 1. */
     {
         const void *initramfs_data = NULL;
@@ -140,9 +138,8 @@ void kernel_main(void) {
     logk(KERN_INFO "KERNEL: enabling interrupts, entering idle loop\n");
     interrupt_enable();
 
-    /* Idle loop. The first call to schedule() switches to PID 1
-     * (shell). When shell yields or exits, schedule() returns here
-     * if no other task is runnable. We just halt and wait. */
+    printk("\nWelcome to Solum OS "VER_FUL"\n");
+
     schedule();
     for (;;) {
         halt();
