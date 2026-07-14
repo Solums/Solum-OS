@@ -17,23 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * VFS core implementation.
- *
- * The VFS owns three global tables:
- *
- *   1. fs_type_table     — registered filesystem backends (ramfs, devfs, ...)
- *   2. mount_table       — active mounts; each entry has a path + root vnode
- *   3. fd_table          — open file descriptors (per-process in future)
- *
- * Path resolution walks the mount table to find the longest matching
- * mount-point prefix, then descends the vnode tree from that mount's
- * root, calling each vnode's lookup() op as we go.
- *
- * The root mount "/" is always present; it is mounted with ramfs and
- * acts as the top of the tree.
- */
-
 #include <stdint.h>
 #include "kernel/fs/vfs.h"
 #include "kernel/mm/kmalloc.h"

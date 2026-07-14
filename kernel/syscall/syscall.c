@@ -17,18 +17,14 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Generic syscall implementations.
- *
- * Each syscall handler takes the syscall_frame and returns an int64_t:
- *   >= 0: success (return value)
- *   <  0: error (currently just -1; proper errno codes can be added)
- */
-
 #include <stdint.h>
 #include "kernel/syscall/syscall.h"
 #include "kernel/proc/proc.h"
 #include "kernel/fs/vfs.h"
+#include "kernel/mm/pmm.h"
+#include "kernel/mm/vmm.h"
+#include "boot/li_req.h"
+#include "proc/proc_arch.h"
 #include "drivers/tty.h"
 #include "kernel/msg/printk.h"
 #include "kernel/msg/logk.h"
@@ -379,13 +375,27 @@ static int64_t sys_uname(void *buf) {
 }
 
 /* -------- sys_time -------- */
+#ifdef __x86_64__
+#include "drivers/rtc.h"
+static uint64_t boot_time = 0;
+void time_init(void) { boot_time = rtc_get_epoch(); }
 static int64_t sys_time(void) {
-    /* We don't have an RTC driver yet. Use scheduler_ticks as a
-     * monotonic proxy (ticks since boot, ~100 Hz). */
+    extern uint64_t scheduler_ticks;
+    return (int64_t)(boot_time + scheduler_ticks / 100);
+}
+static int64_t sys_gettimeofday(void *tv) {
+    if (!tv) return -1;
+    extern uint64_t scheduler_ticks;
+    struct timeval_like *t = (struct timeval_like *)tv;
+    t->tv_sec = boot_time + scheduler_ticks / 100;
+    t->tv_usec = (scheduler_ticks % 100) * 10000;
+    return 0;
+}
+#else
+static int64_t sys_time(void) {
     extern uint64_t scheduler_ticks;
     return (int64_t)(scheduler_ticks / 100);
 }
-
 static int64_t sys_gettimeofday(void *tv) {
     if (!tv) return -1;
     extern uint64_t scheduler_ticks;
@@ -394,6 +404,7 @@ static int64_t sys_gettimeofday(void *tv) {
     t->tv_usec = (scheduler_ticks % 100) * 10000;
     return 0;
 }
+#endif
 
 /* -------- sys_pipe -------- */
 extern int pipe_create(int *fd0, int *fd1);   /* defined in pipefs */
@@ -450,6 +461,35 @@ static int64_t sys_sbrk(int64_t increment) {
     return (int64_t)old;
 }
 
+/* -------- sys_map_at --------
+ * Map `count` fresh physical pages at virtual address `vaddr` in the
+ * current task's address space. Returns the virtual address on success,
+ * or -1 on failure. Used by ld.so to load shared libraries at their
+ * proper virtual addresses (PT_LOAD segments). */
+static int64_t sys_map_at(uint64_t vaddr, uint64_t count, uint32_t prot) {
+    if (!current_task || count == 0) return -1;
+    if (vaddr >= USER_ADDR_MAX) return -1;
+
+    uint32_t flags = VMM_MAP_USER;
+    if (prot & 1) flags |= VMM_MAP_READ;
+    if (prot & 2) flags |= VMM_MAP_WRITE;
+    if (prot & 4) flags |= VMM_MAP_EXEC;
+
+    uint64_t phys = pmm_alloc_range((size_t)count);
+    if (phys == PMM_INVALID_PAGE) return -1;
+
+    void *vp = phys_to_virt(phys);
+    if (!vp) { pmm_free_range(phys, (size_t)count); return -1; }
+    memset(vp, 0, count * PMM_PAGE_SIZE);
+
+    if (!arch_task_map_user(current_task->page_table_root,
+                            vaddr, phys, (size_t)count, flags)) {
+        pmm_free_range(phys, (size_t)count);
+        return -1;
+    }
+    return (int64_t)vaddr;
+}
+
 /* -------- sys_getuid / setuid / getgid / setgid (stubs) -------- */
 static int64_t sys_getuid(void) { return 0; }
 static int64_t sys_setuid(uint32_t uid) { (void)uid; return 0; }
@@ -492,15 +532,35 @@ static int64_t sys_env_set(const char *name, const char *value) {
 /* -------- sys_reboot -------- */
 static int64_t sys_reboot(uint32_t magic) {
     if (magic != 0x12345678) return -1;
+    logk(KERN_EMERG "REBOOT: resetting\n");
+#if defined(__x86_64__)
     /* Triple-fault to reset (CPU resets). */
-    logk(KERN_EMERG "REBOOT: resetting via triple fault\n");
     __asm__ volatile ("cli");
-    /* Load a broken IDT and trigger an interrupt. */
     static struct idt_ptr_broken { uint16_t lim; uint64_t base; } bad;
     bad.lim = 0;
     bad.base = 0;
     __asm__ volatile ("lidt %0" : : "m"(bad));
     __asm__ volatile ("int $0x03");
+#elif defined(__aarch64__)
+    /* PSCI SYSTEM_RESET: call SMC with fid=0x84000009 */
+    __asm__ volatile (
+        "mov x0, #0x84000009\n\t"
+        "hvc #0\n\t"
+        :
+        :
+        : "x0", "memory"
+    );
+#elif defined(__riscv) && __riscv_xlen == 64
+    /* RISC-V: write to the test finisher device (QEMU virt) */
+    __asm__ volatile (
+        "li t0, 0x100000\n\t"
+        "li t1, 0x5555\n\t"
+        "sw t1, 0(t0)\n\t"
+        :
+        :
+        : "t0", "t1", "memory"
+    );
+#endif
     return 0;
 }
 
@@ -772,6 +832,11 @@ int64_t syscall_dispatch(uint64_t nr, struct syscall_frame *frame) {
         }
         case SYS_SBRK: {
             ret = sys_sbrk((int64_t)frame->args[0]);
+            break;
+        }
+        case SYS_MAP_AT: {
+            ret = sys_map_at(frame->args[0], frame->args[1],
+                             (uint32_t)frame->args[2]);
             break;
         }
         case SYS_GETUID: ret = sys_getuid(); break;

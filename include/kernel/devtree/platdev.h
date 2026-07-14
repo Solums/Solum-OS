@@ -17,26 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Platform device discovery.
- *
- * Bridges between the FDT parser and arch-specific device drivers. A
- * "platform device" here is any MMIO device described by the device
- * tree. Each entry bundles the info a driver actually needs:
- *
- *   - a CPU-physical base address (already translated through `ranges`)
- *   - a register-window size (advisory; drivers may ignore)
- *   - the interrupt number the device raises on the interrupt controller
- *     (already translated through interrupt-map; -1 if none)
- *   - a copy of the "compatible" string for driver matching
- *
- * Drivers should call plat_dev_init() early, then plat_dev_lookup() to
- * find a device whose compatible list contains a string they recognise.
- *
- * On x86_64 this layer is a no-op (x86 uses ACPI/PNP, not DT), so the
- * implementation is conditionally compiled.
- */
-
 #ifndef PLATDEV_H
 #define PLATDEV_H
 

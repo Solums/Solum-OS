@@ -17,20 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Virtual Memory Manager (VMM).
- *
- * Per-arch paging backends implement:
- *
- *   - vmm_arch_init()           : create the kernel's address space
- *   - vmm_arch_map(vaddr, paddr, flags) : install a mapping
- *   - vmm_arch_unmap(vaddr)     : remove a mapping
- *   - vmm_arch_translate(vaddr) : return the mapped physical address
- *
- * The public API is arch-independent and uses the VMM_MAP_* flags
- * below. Backends translate them into the right PTE bits.
- */
-
 #ifndef VMM_H
 #define VMM_H
 

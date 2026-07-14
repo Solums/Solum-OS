@@ -17,18 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * ramfs — in-memory filesystem.
- *
- * Every file body is a single kmalloc'd buffer that grows on write.
- * Directories keep a linked list of child vnodes (managed by the VFS
- * layer via first_child/next_sibling). The ramfs-private state for
- * a regular file is just the data buffer + its capacity.
- *
- * ramfs is the filesystem used for /, /etc, /tmp, etc. — anywhere we
- * need writable scratch space before any disk driver is up.
- */
-
 #include <stdint.h>
 #include "kernel/fs/ramfs.h"
 #include "kernel/fs/vfs.h"

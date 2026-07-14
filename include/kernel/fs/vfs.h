@@ -17,25 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Solum OS Virtual File System (VFS) layer.
- *
- * The VFS provides a uniform open/read/write/close/ioctl API over
- * arbitrary filesystem backends. Each backend registers a
- * `struct fs_type` describing its name and mount routine. A mounted
- * filesystem produces a `struct vnode` tree (the dentry cache is
- * implicit in the vnode parent/child pointers).
- *
- * Per-process state is minimal: a single global file-descriptor table
- * (we are uniprocessor + single address space for now). When the
- * kernel grows real processes this becomes per-process.
- *
- * The VFS does NOT know about disks. Filesystems are responsible for
- * fetching their own backing storage (ramfs uses kmalloc, devfs talks
- * to device drivers, an eventual ISO9660 fs would read the limine
- * module that contains the ISO image).
- */
-
 #ifndef VFS_H
 #define VFS_H
 

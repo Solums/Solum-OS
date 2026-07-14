@@ -17,15 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * ELF64 binary loader — Linux 1.0 binfmt_elf style.
- *
- * Supports static ET_EXEC, dynamic ET_EXEC with PT_INTERP, and PIE
- * (ET_DYN). The loader does NOT process relocations — that is the
- * interpreter's job (ld.so). All program-header accesses are bounds-
- * checked; PT_LOAD segments outside the user VA window are refused.
- */
-
 #include <stdint.h>
 #include <stdbool.h>
 #include "kernel/fs/elfload.h"

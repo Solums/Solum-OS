@@ -17,26 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Minimal freestanding Flattened Device Tree (FDT) parser.
- *
- * The DTB blob is a sequence of big-endian 32-bit words. We parse it
- * in-place without copying. The struct block is a token stream:
- *
- *   FDT_BEGIN_NODE  <name padded to 4 bytes>
- *   ... property tokens and child begin/end tokens ...
- *   FDT_END_NODE
- *
- * Properties look like:
- *
- *   FDT_PROP  <len:u32>  <nameoff:u32>  <value padded to 4 bytes>
- *
- * where nameoff is an offset into the strings block.
- *
- * We pre-compute parent pointers for every node on first traversal so
- * the public API can navigate the tree cheaply thereafter.
- */
-
 #include "kernel/devtree/fdt.h"
 #include "libc/string.h"
 

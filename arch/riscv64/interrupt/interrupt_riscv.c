@@ -17,24 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * riscv64 backend of the interrupt subsystem.
- *
- * We run in S-mode. The trap vector (stvec) is set to direct mode
- * pointing at riscv64_trap_entry (trap_entry.as). The trampoline saves
- * all GP registers + scause/stval/sepc/sstatus and calls
- * riscv64_trap_handler().
- *
- * IRQ masking is via the SIE bit in sstatus:
- *   - interrupt_enable()  -> set SIE
- *   - interrupt_disable() -> clear SIE
- *
- * External interrupts (cause 9) come from the PLIC; we claim the IRQ,
- * dispatch it, then complete it. Other interrupt causes (timer, IPI)
- * and all exception causes are routed to the shared dispatcher, which
- * panics on exceptions.
- */
-
 #include <stdint.h>
 #include "interrupt/trap.h"
 #include "interrupt/plic.h"

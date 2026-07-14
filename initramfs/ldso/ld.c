@@ -59,6 +59,7 @@
 #define SYS_LSEEK  8
 #define SYS_BRK   14
 #define SYS_SBRK  46
+#define SYS_MAP_AT 47
 
 #define O_RDONLY 0
 #define SEEK_SET 0
@@ -219,7 +220,8 @@ typedef struct {
 #define ELF64_ST_BIND(i)  ((i) >> 4)
 #define ELF64_ST_TYPE(i)  ((unsigned char)((i) & 0xF))
 
-/* -------- Inline syscall wrappers (x86_64) -------- */
+/* -------- Inline syscall wrappers (multi-arch) -------- */
+#if defined(__x86_64__)
 static inline long sc3(long n, long a1, long a2, long a3) {
     long ret;
     __asm__ volatile ("syscall" : "=a"(ret)
@@ -227,6 +229,27 @@ static inline long sc3(long n, long a1, long a2, long a3) {
         : "rcx", "r11", "memory");
     return ret;
 }
+#elif defined(__aarch64__)
+static inline long sc3(long n, long a1, long a2, long a3) {
+    register long _n  __asm__("x8") = n;
+    register long _a1 __asm__("x0") = a1;
+    register long _a2 __asm__("x1") = a2;
+    register long _a3 __asm__("x2") = a3;
+    __asm__ volatile ("svc #0" : "+r"(_a1)
+        : "r"(_n), "r"(_a2), "r"(_a3) : "memory");
+    return _a1;
+}
+#elif defined(__riscv) && __riscv_xlen == 64
+static inline long sc3(long n, long a1, long a2, long a3) {
+    register long _a0 __asm__("a0") = a1;
+    register long _a1 __asm__("a1") = a2;
+    register long _a2 __asm__("a2") = a3;
+    register long _a7 __asm__("a7") = n;
+    __asm__ volatile ("ecall" : "+r"(_a0)
+        : "r"(_a1), "r"(_a2), "r"(_a7) : "memory");
+    return _a0;
+}
+#endif
 static inline long sc1(long n, long a1) { return sc3(n, a1, 0, 0); }
 static inline long sc2(long n, long a1, long a2) { return sc3(n, a1, a2, 0); }
 
@@ -398,14 +421,15 @@ static int load_library(const char *name) {
     sys_lseek(fd, 0, SEEK_SET);
     if (sz <= 0) { sys_close(fd); return -1; }
 
-    void *buf = ld_alloc((size_t)sz);
-    if (!buf) { sys_close(fd); return -1; }
-    long n = sys_read(fd, buf, (size_t)sz);
+    /* Read the ELF image into a temporary heap buffer first. */
+    void *file_buf = ld_alloc((size_t)sz);
+    if (!file_buf) { sys_close(fd); return -1; }
+    long n = sys_read(fd, file_buf, (size_t)sz);
     sys_close(fd);
     if (n != sz) return -1;
 
     /* Validate the ELF header. */
-    Elf64_Ehdr *eh = (Elf64_Ehdr *)buf;
+    Elf64_Ehdr *eh = (Elf64_Ehdr *)file_buf;
     if (eh->e_ident[EI_MAG0] != ELFMAG0 || eh->e_ident[EI_MAG1] != ELFMAG1 ||
         eh->e_ident[EI_MAG2] != ELFMAG2 || eh->e_ident[EI_MAG3] != ELFMAG3 ||
         eh->e_ident[EI_CLASS] != ELFCLASS64 ||
@@ -417,33 +441,62 @@ static int load_library(const char *name) {
         return -1;
     }
 
+    /* Find the highest PT_LOAD end to know how many pages to map. */
+    Elf64_Phdr *phdr = (Elf64_Phdr *)((uint8_t *)file_buf + eh->e_phoff);
+    uint64_t highest = 0;
+    for (int i = 0; i < eh->e_phnum; i++) {
+        if (phdr[i].p_type == PT_LOAD) {
+            uint64_t end = phdr[i].p_vaddr + phdr[i].p_memsz;
+            if (end > highest) highest = end;
+        }
+    }
+    uint64_t num_pages = (highest + 0xFFF) / 0x1000;
+    if (num_pages == 0) { ld_puts("ld: no PT_LOAD segments\n"); return -1; }
+
+    /* Choose a load base for this library. We use a simple incrementing
+     * allocator starting at 0x700000000000 (well below ld.so's own
+     * 0x7FFFE0000000 and well above the main program's 0x400000). */
+    static uint64_t next_lib_base = 0x700000000000ULL;
+    uint64_t lib_base = next_lib_base;
+    next_lib_base += num_pages * 0x1000;
+    /* Align to 4 KiB (already is). */
+    next_lib_base = (next_lib_base + 0xFFF) & ~0xFFFULL;
+
+    /* Map the pages at lib_base via SYS_MAP_AT. */
+    long mapped = sc3(SYS_MAP_AT, (long)lib_base, (long)num_pages, 7 /* RWX */);
+    if (mapped != (long)lib_base) {
+        ld_puts("ld: sys_map_at failed for ");
+        ld_puts(path);
+        ld_puts("\n");
+        return -1;
+    }
+
+    /* Copy PT_LOAD segments from file_buf into the mapped region. */
+    for (int i = 0; i < eh->e_phnum; i++) {
+        if (phdr[i].p_type != PT_LOAD) continue;
+        uint8_t *dst = (uint8_t *)(lib_base + phdr[i].p_vaddr);
+        uint8_t *src = (uint8_t *)file_buf + phdr[i].p_offset;
+        ld_memcpy(dst, src, phdr[i].p_filesz);
+        /* BSS (memsz - filesz) is already zeroed by sys_map_at. */
+    }
+
     /* Allocate a slot. */
     int slot = obj_alloc_slot();
     if (slot < 0) return -1;
     struct loaded_obj *o = &objects[slot];
     ld_memset(o, 0, sizeof(*o));
     o->used = 1;
-    o->name = name;  /* Note: name must outlive this; DT_NEEDED strtab
-                      * entries live in the parent's strtab, which is
-                      * stable. */
-    o->image_buf  = buf;
-    o->image_size = (size_t)sz;
+    o->name = name;
+    o->image_buf  = (void *)lib_base;
+    o->image_size = num_pages * 0x1000;
     o->eh    = eh;
-    o->phdr  = (Elf64_Phdr *)((uint8_t *)buf + eh->e_phoff);
-
-    /* For shared libraries we don't have a real mmap-into-VAs syscall,
-     * so we treat the heap buffer as the "loaded" image. The load_base
-     * is 0, which means PT_LOAD p_vaddrs in the .so file already
-     * describe their offsets within the buffer. tcc/gcc emit shared
-     * libraries with p_vaddr starting at 0 for ET_DYN, so this works
-     * as long as we treat every address in the .so as relative to the
-     * buffer. */
-    o->load_base = (uint64_t)buf;
+    o->phdr  = phdr;
+    o->load_base = lib_base;
 
     /* Walk the phdrs to find PT_DYNAMIC. */
     for (int i = 0; i < eh->e_phnum; i++) {
-        if (o->phdr[i].p_type == PT_DYNAMIC) {
-            o->dynamic = (Elf64_Dyn *)((uint8_t *)buf + o->phdr[i].p_offset);
+        if (phdr[i].p_type == PT_DYNAMIC) {
+            o->dynamic = (Elf64_Dyn *)(lib_base + phdr[i].p_vaddr);
             break;
         }
     }
@@ -784,31 +837,39 @@ void ld_main(long argc, char **argv, char **envp, uint64_t *auxv) {
 
     /* Jump to the main program's entry point.
      *
-     * CRITICAL: we must restore the original RSP (saved in
+     * CRITICAL: restore the original stack pointer (saved in
      * ld_initial_rsp by crt0.S) before jumping. The main program's
-     * _start expects [rsp] == argc, but by the time we get here
-     * ld.so's own call chain has pushed return addresses and locals
-     * onto the stack, so RSP no longer points at argc.
-     *
-     * We use inline asm to:
-     *   1. load the saved RSP into a register (via RIP-relative load),
-     *   2. set RSP to that value,
-     *   3. jmp to main_entry.
-     *
-     * This mirrors what Linux 1.0 does: the kernel sets regs->esp =
-     * bprm->p (the original stack pointer) before IRET-ing to the
-     * program entry. We do the equivalent in user space. */
+     * _start expects argc at [sp], but ld.so's call chain has pushed
+     * return addresses since then. */
     {
         uint64_t target = main_entry;
         extern volatile uint64_t ld_initial_rsp;
-        uint64_t saved_rsp = ld_initial_rsp;
+        uint64_t saved_sp = ld_initial_rsp;
+#if defined(__x86_64__)
         __asm__ volatile (
-            "movq %0, %%rsp\n\t"     /* restore original RSP */
-            "jmpq *%1\n\t"           /* jump to main_entry, don't push return addr */
+            "movq %0, %%rsp\n\t"
+            "jmpq *%1\n\t"
             :
-            : "r"(saved_rsp), "r"(target)
+            : "r"(saved_sp), "r"(target)
             : "memory"
         );
+#elif defined(__aarch64__)
+        __asm__ volatile (
+            "mov sp, %0\n\t"
+            "br %1\n\t"
+            :
+            : "r"(saved_sp), "r"(target)
+            : "memory"
+        );
+#elif defined(__riscv) && __riscv_xlen == 64
+        __asm__ volatile (
+            "mv sp, %0\n\t"
+            "jr %1\n\t"
+            :
+            : "r"(saved_sp), "r"(target)
+            : "memory"
+        );
+#endif
         __builtin_unreachable();
     }
 }

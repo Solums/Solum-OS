@@ -17,12 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Small asm helpers used by the x86_64 GDT/IDT setup. They are kept in
- * a separate translation unit because GAS and the C compiler disagree
- * on the syntax for lgdt/lidt/ltr.
- */
-
 .intel_syntax noprefix
 .text
 

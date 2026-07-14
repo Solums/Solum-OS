@@ -17,30 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * aarch64 cache and barrier helpers.
- *
- * CTR_EL0 reports the architecture's minimum cache-line size, in two
- * fields: DminLine (bits[19:16]) for D-cache and IminLine (bits[3:0])
- * for I-cache. The line size is encoded as log2(words_per_line) - 2,
- * so the actual size in bytes is 4 << DminLine (or IminLine).
- *
- * We expose this as `cache_line_size()` so drivers can issue the
- * correct DC CVAC / DC CIVAC / IC IVAU maintenance by line. We also
- * provide convenience helpers for the most common operations:
- *
- *   cache_flush_dcache_poc(addr, len)  — clean to point of coherency
- *   cache_inval_dcache_poc(addr, len)  — clean+invalidate to PoC
- *   cache_inval_icache_pou(addr, len)  — invalidate to point of unification
- *
- * These are needed by:
- *   - The framebuffer driver when flushing scan-out buffers on non-coherent
- *     display controllers.
- *   - Self-modifying code (trampoline patching, JIT).
- *   - DMA descriptors when handing buffers to a bus master that does
- *     not snoop the CPU cache.
- */
-
 #ifndef AARCH64_CACHE_H
 #define AARCH64_CACHE_H
 

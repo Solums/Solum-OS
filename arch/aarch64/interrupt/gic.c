@@ -17,28 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * GICv2 driver.
- *
- * The Generic Interrupt Controller v2 has two MMIO regions:
- *
- *   - Distributor (GICD): global interrupt state, target routing,
- *     priority, enable/disable. Base discovered via DTB.
- *   - CPU interface (GICC): per-CPU acknowledge/EOI/priority masking.
- *     Base discovered via DTB.
- *
- * The DTB node has two reg entries (or a single combined entry). We
- * accept either layout and look up the node by compatible string.
- *
- * Initialisation:
- *   1. Disable the distributor.
- *   2. Set all SPIs to target CPU 0, lowest priority, level-sensitive.
- *   3. Disable all SPIs.
- *   4. Re-enable the distributor.
- *   5. Configure the CPU interface: unmask, set PMR to 0xFF, BPR to
- *      the minimum (no preemption grouping).
- */
-
 #include <stdint.h>
 #include "interrupt/gic.h"
 #include "drivers/port/port.h"

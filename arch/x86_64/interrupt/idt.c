@@ -17,20 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * x86_64 GDT, IDT, and 8259 PIC driver.
- *
- * The GDT provides flat ring-0 code/data segments plus a TSS used to
- * switch RSP0 on syscall/interrupt entry. The IDT is loaded with 256
- * interrupt gates; all entries point at small asm stubs (isr_stub.S)
- * that push the vector number and call isr_handler_c().
- *
- * The 8259 PIC is remapped so that master IRQs land at vectors 32..39
- * and slave IRQs at 40..47, leaving the first 32 IDT entries for CPU
- * exceptions. We mask everything by default; individual drivers
- * unmask the IRQs they care about via pic_unmask().
- */
-
 #include <stdint.h>
 #include <string.h>
 #include "interrupt/idt.h"
@@ -248,58 +234,4 @@ void idt_init(void) {
     }
 
     idt_load();
-}
-
-/* -------- 8259 PIC -------- */
-
-#define PIC1_CMD   0x20
-#define PIC1_DATA  0x21
-#define PIC2_CMD   0xA0
-#define PIC2_DATA  0xA1
-
-#define PIC_EOI    0x20
-#define PIC_ICW1_ICW4  0x11
-#define PIC_ICW4_8086  0x01
-
-void pic_remap(int offset1, int offset2) {
-    /* Save masks. */
-    uint8_t m1 = inb(PIC1_DATA);
-    uint8_t m2 = inb(PIC2_DATA);
-
-    outb(PIC1_CMD, PIC_ICW1_ICW4); io_wait();
-    outb(PIC2_CMD, PIC_ICW1_ICW4); io_wait();
-    outb(PIC1_DATA, (uint8_t)offset1); io_wait();
-    outb(PIC2_DATA, (uint8_t)offset2); io_wait();
-    outb(PIC1_DATA, 4);  io_wait();  /* slave on IR2 */
-    outb(PIC2_DATA, 2);  io_wait();  /* cascade identity */
-    outb(PIC1_DATA, PIC_ICW4_8086); io_wait();
-    outb(PIC2_DATA, PIC_ICW4_8086); io_wait();
-
-    /* Restore masks. */
-    outb(PIC1_DATA, m1);
-    outb(PIC2_DATA, m2);
-}
-
-void pic_eoi(uint8_t irq) {
-    if (irq >= 8) outb(PIC2_CMD, PIC_EOI);
-    outb(PIC1_CMD, PIC_EOI);
-}
-
-void pic_mask_all(void) {
-    outb(PIC1_DATA, 0xFF);
-    outb(PIC2_DATA, 0xFF);
-}
-
-void pic_mask(uint8_t irq) {
-    uint16_t port = irq < 8 ? PIC1_DATA : PIC2_DATA;
-    uint8_t  bit  = irq < 8 ? (uint8_t)(1u << irq) : (uint8_t)(1u << (irq - 8));
-    uint8_t  cur  = inb(port);
-    outb(port, cur | bit);
-}
-
-void pic_unmask(uint8_t irq) {
-    uint16_t port = irq < 8 ? PIC1_DATA : PIC2_DATA;
-    uint8_t  bit  = irq < 8 ? (uint8_t)(1u << irq) : (uint8_t)(1u << (irq - 8));
-    uint8_t  cur  = inb(port);
-    outb(port, cur & ~bit);
 }

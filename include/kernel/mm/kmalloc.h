@@ -17,21 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Kernel heap (kmalloc / kfree).
- *
- * Allocator: segregated free lists by power-of-two bucket. Each
- * allocation is prefixed by a small header carrying the bucket index
- * and a magic; this lets kfree() find the right list without external
- * bookkeeping.
- *
- * The heap grows on demand: when a bucket's free list is empty, we
- * carve the next request out of a fresh page obtained via vmm_alloc_page.
- * Pages are never returned to the PMM; this is fine for a boot-time
- * allocator and can be replaced with a slab allocator later without
- * changing the public API.
- */
-
 #ifndef KMALLOC_H
 #define KMALLOC_H
 

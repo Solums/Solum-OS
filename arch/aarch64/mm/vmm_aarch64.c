@@ -17,19 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * aarch64 VMM backend.
- *
- * Limine hands us a working TTBR0_EL1 / TTBR1_EL1 pair on boot; we
- * keep Limine's tables and walk them with the standard ARMv8 4-level
- * 4K-granule scheme. vmm_map() walks the L0 -> L1 -> L2 -> L3 chain
- * and allocates new intermediate tables from the PMM as needed.
- *
- * MAIR_EL1 is preconfigured by Limine for typical attribute encodings;
- * we just need to know which attribute index corresponds to Normal,
- * Non-Cacheable, and Device-nGnRnE.
- */
-
 #include <stdint.h>
 #include "mm/vmm_arch.h"
 #include "kernel/mm/vmm.h"

@@ -17,25 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Serial port public interface.
- *
- * The legacy hardcoded COM port / MMIO base defines have been removed.
- * On x86_64 the COM1..COM4 I/O port numbers are still well-known
- * constants of the ISA bus, so they stay as `SERIAL_COM1`..`SERIAL_COM4`
- * — these are ISA-bus facts, not platform-specific guesses.
- *
- * On aarch64 and riscv64 there is no equivalent fixed convention. The
- * kernel therefore asks the device tree (via platdev.c) where the UART
- * lives, and serial_probe() picks up the first usable console UART
- * discovered there. Drivers continue to call serial_putc() with an
- * opaque `serial_port_t` handle returned by serial_probe().
- *
- * Consumers that still want a "default" handle (e.g. the TTY layer on
- * aarch64/riscv64 where there is no `console=ttyS0`-style enumeration)
- * can call serial_default_port() to obtain the probed one.
- */
-
 #ifndef SERIAL_H
 #define SERIAL_H
 

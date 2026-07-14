@@ -17,16 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * x86_64 per-arch process support.
- *
- * CRITICAL FIX: All page-table operations use phys_to_virt() to convert
- * physical addresses in PTEs to virtual pointers before dereferencing.
- * Previously the code assumed physical addresses could be used directly
- * as virtual pointers (relying on Limine's identity mapping of the
- * first 4 GiB), which is fragile and breaks on > 4 GiB systems.
- */
-
 #include <stdint.h>
 #include <stdbool.h>
 #include "libc/string.h"

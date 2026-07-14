@@ -36,6 +36,7 @@
 #ifdef __x86_64__
 #include "drivers/port/port.h"
 #include "interrupt/idt.h"
+#include "interrupt/apic.h"
 #include "drivers/input/keyboard.h"
 #include "drivers/video/screen.h"
 #endif
@@ -116,16 +117,6 @@ static void serial_enable_rx_irq(void) {
 }
 #endif
 
-#ifdef __x86_64__
-static void pit_init(uint32_t freq) {
-    uint32_t divisor = 1193182 / freq;
-    if (divisor == 0) divisor = 1;
-    outb(0x43, 0x36);
-    outb(0x40, (uint8_t)(divisor & 0xFF));
-    outb(0x40, (uint8_t)((divisor >> 8) & 0xFF));
-}
-#endif
-
 void kernel_main(void) {
 #if defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64)
     fdt_init(get_dtb());
@@ -148,33 +139,41 @@ void kernel_main(void) {
     /* VFS. */
     vfs_init();
 
+    /* Start recording kernel logs to /System/Log/kernel.log as early
+     * as possible (right after VFS is ready) so we capture all
+     * subsystem init messages. */
+    logk_init();
+
 #ifdef __x86_64__
-    /* Timer at 100 Hz, driving preemptive scheduling + cursor blink.
-     * from IRQ context needs a deferred-switch mechanism. */
+    /* LAPIC timer at 100 Hz, driving preemptive scheduling + cursor blink. */
     interrupt_register(32, timer_irq_handler, NULL);
 
     /* #NM (Device Not Available, vector 7) — handles lazy FPU init. */
     interrupt_register(7, nm_handler, NULL);
-    pit_init(100);
-    logk(KERN_INFO "TIMER: PIT initialised at 100 Hz (preemptive)\n");
+    lapic_timer_init(100);
+    logk(KERN_INFO "TIMER: LAPIC timer initialised at 100 Hz (preemptive)\n");
 
     /* Keyboard — IRQ1 (vector 33). */
     keyboard_init();
 
-    /* Serial input — IRQ4 (vector 36). Enable RX interrupts on COM1
-     * so keystrokes from the serial console (e.g. QEMU -serial stdio)
-     * reach the unified TTY input ring. */
+    /* Serial input — IRQ4 (vector 36). Enable RX interrupts on COM1. */
     interrupt_register(36, serial_irq_handler, NULL);
     serial_enable_rx_irq();
 
-    /* Unmask IRQ0 (timer), IRQ1 (keyboard), and IRQ4 (serial) on the
-     * master PIC. IRQ4 is bit 4 of the mask register. */
-    outb(0x21, inb(0x21) & ~0x13u);  /* bits 0,1,4 = IRQ0,1,4 */
+    /* Unmask IRQ1 (keyboard) and IRQ4 (serial) at the IOAPIC.
+     * Timer comes from the LAPIC directly, not through the IOAPIC. */
+    ioapic_unmask(1);  /* keyboard */
+    ioapic_unmask(4);  /* serial */
 #endif
 
     /* Process scheduler + syscall layer. */
     proc_init();
     arch_syscall_init();
+
+#ifdef __x86_64__
+    extern void time_init(void);
+    time_init();
+#endif
 
     /* Load initialization configuration. */
 
@@ -206,11 +205,6 @@ void kernel_main(void) {
     interrupt_enable();
 
     printk("\nWelcome to Solum OS "VER_USR"\n");
-
-    /* Start recording kernel logs to /System/Log/kernel.log. From this
-     * point on, all logk() messages (any level) are appended to the
-     * log file; only level <= KERN_ERR still goes to the TTY. */
-    logk_init();
 
     schedule();
     for (;;) {
