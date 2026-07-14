@@ -17,17 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * riscv64 VMM backend (Sv39).
- *
- * Limine sets up a working satp on boot; we walk the L1 -> L2 -> L3
- * chain. Sv39 has 39-bit virtual addresses, 27-bit physical (PPN in
- * PTE), 4 KiB leaf pages.
- *
- * The free-kernel-VA pool starts at 0xFFFFFFC000000000, just below the
- * Limine higher-half kernel image.
- */
-
 #include <stdint.h>
 #include "mm/vmm_arch.h"
 #include "kernel/mm/vmm.h"

@@ -7,3 +7,6 @@ count
 .clocignore
 *.log
 *.iso
+tcc
+*.so
+*.a

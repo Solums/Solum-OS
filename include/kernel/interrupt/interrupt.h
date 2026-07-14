@@ -17,29 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Architecture-independent interrupt subsystem.
- *
- * Each backend (x86_64 IDT, aarch64 VBAR+GIC, riscv64 stvec+PLIC)
- * implements the same surface:
- *
- *   - interrupt_init()       : set up tables/controllers, called once
- *   - interrupt_enable()     : unmask IRQ delivery on the current CPU
- *   - interrupt_disable()    : mask IRQ delivery on the current CPU
- *   - interrupt_register(n, fn, ctx)
- *                            : bind a handler to IRQ number `n`
- *   - interrupt_eoi(n)       : signal end-of-interrupt to the controller
- *
- * IRQ numbers are normalised:
- *   - x86_64   : 0..31 = CPU exceptions, 32..47 = legacy PIC IRQs,
- *                48+  = I/O APIC GSI space.
- *   - aarch64  : GIC IRQ number (PPI starts at 16, SPI at 32).
- *   - riscv64  : PLIC source ID (0 = invalid, 1..max).
- *
- * A handler returns IRQ_HANDLED or IRQ_NONE to support chained
- * dispatch in the future.
- */
-
 #ifndef INTERRUPT_H
 #define INTERRUPT_H
 

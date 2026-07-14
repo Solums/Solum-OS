@@ -17,28 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Physical Memory Manager (PMM).
- *
- * The PMM owns a bitmap covering all of physical RAM. Each bit tracks
- * one 4 KiB page: 0 = free, 1 = allocated. The bitmap is laid down
- * once at boot from the Limine memory map, marking every usable region
- * as free and every reserved/reclaimable/kernel region as in-use.
- *
- * IMPORTANT: Limine's memmap gives us PHYSICAL addresses. We must
- * convert them to virtual addresses via phys_to_virt() (which adds
- * the Limine HHDM offset) before dereferencing. Writing directly to
- * a physical address as if it were a virtual pointer will fault
- * because Limine does NOT identity-map all of physical memory.
- *
- * CRITICAL: The bitmap must NOT be placed in the first 1 MiB of
- * physical memory. That region contains BIOS data, IVT, BDA, EBDA,
- * and other firmware structures. Even though Limine may mark some of
- * it as "usable", the HHDM mapping may not cover address 0 reliably,
- * and writing there can corrupt firmware structures or trigger faults
- * before the IDT is installed (causing triple faults → reboot).
- */
-
 #include <stdint.h>
 #include "kernel/mm/pmm.h"
 #include "boot/li_req.h"

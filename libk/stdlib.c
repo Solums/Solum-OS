@@ -1,18 +1,18 @@
 /*
  * Copyright (C) 2025 Roy Roy123ty@hotmail.com
- * 
+ *
  * This file is part of Solum OS
- * 
+ *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, either version 3 of the License, or
  * (at your option) any later version.
- * 
+ *
  * This program is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU General Public License for more details.
- * 
+ *
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
@@ -100,7 +100,7 @@ void itoa(int64_t value, char *str, unsigned base, size_t size) {
     str[j] = '\0';
 }
 
-void uitoa(uint64_t value, char *str, unsigned base, size_t size) 
+void uitoa(uint64_t value, char *str, unsigned base, size_t size)
 {
     if (!str || size <= 0) return;
     if (base < 2 || base > 36) {
@@ -108,7 +108,7 @@ void uitoa(uint64_t value, char *str, unsigned base, size_t size)
         return;
     }
 
-    char buf[68];  /* reentrancy-safe: stack-local, not static */
+    char buf[68];
     int i = 0;
 
     if (value == 0) {
@@ -121,15 +121,8 @@ void uitoa(uint64_t value, char *str, unsigned base, size_t size)
         }
     }
 
-    if (base == 16) {
-        buf[i++] = 'x';
-        buf[i++] = '0';
-    } else if (base == 8) {
-        buf[i++] = '0';
-    }
-
     int j = 0;
-    while (i > 0) {
+    while (i > 0 && j < (int)size - 1) {
         i--;
         str[j++] = buf[i];
     }

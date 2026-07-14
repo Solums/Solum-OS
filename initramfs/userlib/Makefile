@@ -1,5 +1,8 @@
 # Makefile for libc — the Solum OS user-space C library.
 #
+# Multi-arch: build artifacts go to build/$(ARCH)/. Library names stay
+# the same across all architectures (libc.a, libc.so, etc.).
+#
 # Builds:
 #   libc.a      — static library (tcc -static links this)
 #   libc.so     — shared library (placed in /System/Library)
@@ -8,71 +11,92 @@
 #   crti.o      — C runtime init stub
 #   crtn.o      — C runtime fini stub
 
-CC = x86_64-linux-gnu-gcc
-AR = x86_64-linux-gnu-ar
+ARCH ?= x86_64
+CC ?= x86_64-linux-gnu-gcc
+AR ?= $(patsubst %gcc,%ar,$(CC))
 
 INCDIR = -Iinclude
 CFLAGS_STATIC = -static -ffreestanding -nostdlib -nostartfiles -fno-pic -no-pie \
-                -fno-stack-protector -O2 -w $(INCDIR)
+	        -fno-stack-protector -O2 -w $(INCDIR)
 CFLAGS_SHARED = -ffreestanding -nostdlib -nostartfiles -fPIC -fno-stack-protector \
-                -O2 -w $(INCDIR)
+	        -O2 -w $(INCDIR)
 CFLAGS_CRT = -ffreestanding -nostdlib -nostartfiles -fno-pic -no-pie \
-             -fno-stack-protector -O2 -w $(INCDIR)
+	     -fno-stack-protector -O2 -w $(INCDIR)
 
-LIB_STATIC = libc.a
-LIB_SHARED = libc.so
-LIBTCC1 = libtcc1.a
+BUILD_DIR = build/$(ARCH)
 
-# CRT objects
-CRT_OBJS = crt1.o crti.o crtn.o
+LIB_STATIC = $(BUILD_DIR)/libc.a
+LIB_SHARED = $(BUILD_DIR)/libc.so
+LIBTCC1 = $(BUILD_DIR)/libtcc1.a
+CRT_OBJS = $(BUILD_DIR)/crt1.o $(BUILD_DIR)/crti.o $(BUILD_DIR)/crtn.o
 
 SRCS = libc/string.c libc/stdlib.c libc/stdio.c libc/unistd.c \
        libc/setjmp.c libc/time.c libc/math.c libc/fcntl.c \
        libc/mman.c libc/signal.c libc/dlfcn.c
 
-OBJS_STATIC = $(SRCS:.c=.o)
-OBJS_SHARED = $(SRCS:.c=.so.o)
+OBJS_STATIC = $(patsubst %.c,$(BUILD_DIR)/%.o,$(SRCS))
+OBJS_SHARED = $(patsubst %.c,$(BUILD_DIR)/%.so.o,$(SRCS))
 
-# Colored output, paths relative to project root (initramfs/userlib/...).
 A = @printf "\033[1;32m[Build]\033[0m initramfs/userlib/$@ ...\n";
 
-all: $(LIB_STATIC) $(LIB_SHARED) $(LIBTCC1) $(CRT_OBJS)
+# all builds the real artifacts AND the root-level symlinks so the
+# parent Makefile's dependency rules (userlib/libc.a etc.) resolve.
+all: $(LIB_STATIC) $(LIB_SHARED) $(LIBTCC1) $(CRT_OBJS) \
+     libc.a libc.so libtcc1.a crt1.o crti.o crtn.o
 
-# Static library
 $(LIB_STATIC): $(OBJS_STATIC)
 	$(A)$(AR) rcs $@ $^
 
-# Shared library (position-independent code)
 $(LIB_SHARED): $(OBJS_SHARED)
 	$(A)$(CC) -shared -nostdlib -o $@ $^
 
-# libtcc1.a — TCC runtime helpers
-$(LIBTCC1): libtcc1.o
+$(LIBTCC1): $(BUILD_DIR)/libtcc1.o
 	$(A)$(AR) rcs $@ $^
 
-libtcc1.o: libtcc1.c
+$(BUILD_DIR)/libtcc1.o: libtcc1.c
+	@mkdir -p $(dir $@)
 	$(A)$(CC) $(CFLAGS_CRT) -c $< -o $@
 
 # CRT objects
-crt1.o: crt0.c
+$(BUILD_DIR)/crt1.o: crt0.c
+	@mkdir -p $(dir $@)
 	$(A)$(CC) $(CFLAGS_CRT) -c $< -o $@
 
-crti.o: crti.c
+$(BUILD_DIR)/crti.o: crti.c
+	@mkdir -p $(dir $@)
 	$(A)$(CC) $(CFLAGS_CRT) -c $< -o $@
 
-crtn.o: crtn.c
+$(BUILD_DIR)/crtn.o: crtn.c
+	@mkdir -p $(dir $@)
 	$(A)$(CC) $(CFLAGS_CRT) -c $< -o $@
 
-%.o: %.c
+$(BUILD_DIR)/%.o: %.c
+	@mkdir -p $(dir $@)
 	$(A)$(CC) $(CFLAGS_STATIC) -c $< -o $@
 
-%.so.o: %.c
+$(BUILD_DIR)/%.so.o: %.c
+	@mkdir -p $(dir $@)
 	$(A)$(CC) $(CFLAGS_SHARED) -c $< -o $@
+
+# Convenience symlinks at the userlib/ root so the parent Makefile's
+# dependency rules (userlib/libc.a etc.) still resolve. These point
+# into build/$(ARCH)/.
+libc.a: $(LIB_STATIC)
+	@ln -sf $(LIB_STATIC) libc.a
+libc.so: $(LIB_SHARED)
+	@ln -sf $(LIB_SHARED) libc.so
+libtcc1.a: $(LIBTCC1)
+	@ln -sf $(LIBTCC1) libtcc1.a
+crt1.o: $(BUILD_DIR)/crt1.o
+	@ln -sf $(BUILD_DIR)/crt1.o crt1.o
+crti.o: $(BUILD_DIR)/crti.o
+	@ln -sf $(BUILD_DIR)/crti.o crti.o
+crtn.o: $(BUILD_DIR)/crtn.o
+	@ln -sf $(BUILD_DIR)/crtn.o crtn.o
 
 clean:
 	@printf "\033[1;32m[Clean]\033[0m initramfs/userlib ...\n"
-	@rm -f $(LIB_STATIC) $(LIB_SHARED) $(LIBTCC1) libtcc1.o \
-	      $(CRT_OBJS) $(OBJS_STATIC) $(OBJS_SHARED)
+	@rm -rf build libc.a libc.so libtcc1.a crt1.o crti.o crtn.o
 	@printf "\033[1;32m[OK]\033[0m initramfs/userlib cleaned\n"
 
 .PHONY: all clean

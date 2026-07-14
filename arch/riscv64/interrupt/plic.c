@@ -17,24 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * SiFive-style PLIC driver (riscv64).
- *
- * The PLIC has three MMIO regions:
- *
- *   - Source priority:        priority[1..max_src] (4 bytes each)
- *   - Per-hart enable bits:   enable[ctx][src/32] (4 bytes each, bit per src)
- *   - Per-hart threshold +    threshold[ctx] (4 bytes)
- *     claim/complete:         claim[ctx] (4 bytes), complete[ctx] (4 bytes)
- *
- * The "context" index for an M-mode hart is (hart * 2); for an S-mode
- * hart it is (hart * 2 + 1). We run in S-mode, so the context is
- * (bsp_hartid * 2 + 1).
- *
- * All base addresses and the max-source count are discovered from the
- * device tree. No hard-coded values.
- */
-
 #include <stdint.h>
 #include "interrupt/plic.h"
 #include "drivers/port/port.h"

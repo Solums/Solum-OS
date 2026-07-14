@@ -17,23 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * riscv64 trap entry.
- *
- * The trap vector (stvec) is set to direct mode pointing at
- * riscv64_trap_entry. On any trap (interrupt or exception), the CPU
- * jumps here with all GP registers unchanged. We save every register
- * to a frame on the kernel stack and call riscv64_trap_handler().
- *
- * Frame layout matches `struct riscv64_trap_frame` in trap.h:
- *   31 GP registers (ra, sp, gp, tp, t0..t2, s0..s1, a0..a7,
- *                   s2..s11, t3..t6) + 4 CSRs (sepc, scause, stval,
- *                   sstatus) = 35 entries.
- *
- * We reserve t0 as a scratch register for computing the original sp.
- * It must be saved first.
- */
-
 .text
 .align 2
 

@@ -17,31 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Per-arch process context-switch interface.
- *
- * Each architecture implements:
- *
- *   arch_context_switch(task_t *prev, task_t *next)
- *       Save callee-saved regs + RSP to prev, load from next.
- *
- *   arch_task_enter_user(task_t *t)
- *       Drop from kernel mode to user mode for the first time.
- *       Loads the task's page table, sets TSS.rsp0, builds an IRET
- *       frame from t->user_rip/rsp/rflags, and IRETs.
- *
- *   arch_task_clone_page_table()
- *       Allocate a new top-level page table that shares the kernel
- *       half with the current one. Returns the physical address.
- *
- *   arch_task_map_user(phys_root, vaddr, paddr, count, flags)
- *       Map pages into a user address space.
- *
- *   arch_syscall_init()
- *       Install the syscall entry point (MSRs on x86_64, SCL on
- *       aarch64, stvec on riscv64).
- */
-
 #ifndef PROC_ARCH_H
 #define PROC_ARCH_H
 
@@ -91,5 +66,8 @@ bool arch_task_setup(struct task *t);
  * return -1 (failure) when called. */
 uint64_t arch_task_fork_clone_address_space(uint64_t parent_phys_root);
 void arch_fork_child_return(void) __attribute__((noreturn));
+
+/* Free a user address space. On riscv64 this is a stub for now. */
+void arch_task_free_address_space(uint64_t root);
 
 #endif /* PROC_ARCH_H */

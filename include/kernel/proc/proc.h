@@ -17,32 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Process / task subsystem.
- *
- * Solum OS uses a simple round-robin scheduler with timer-driven
- * preemption. Each task has:
- *
- *   - A PID (1-indexed; PID 0 is the idle/kernel task).
- *   - A kernel stack used for syscalls and interrupt handling.
- *   - Its own address space (per-arch page-table root).
- *   - A per-task file-descriptor table (struct file * entries).
- *   - A saved kernel RSP for context switching.
- *
- * Task lifecycle:
- *
- *   task_alloc() -> [RUNNABLE] -> schedule() picks it -> [RUNNING]
- *     -> task_exit() -> [ZOMBIE] -> reaped by parent (or scavenged)
- *
- * The idle task (PID 0) is created at init time and never exits. It
- * runs with interrupts enabled and halts; the timer IRQ wakes it and
- * switches to the next runnable task.
- *
- * Context switch is per-arch: arch_context_switch(prev, next) saves
- * callee-saved registers to prev's kernel stack, updates prev->kernel_rsp,
- * loads next->kernel_rsp, and restores callee-saved registers.
- */
-
 #ifndef PROC_H
 #define PROC_H
 

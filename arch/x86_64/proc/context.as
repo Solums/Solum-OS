@@ -17,15 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * x86_64 context switch + user-mode entry + syscall entry.
- *
- * CRITICAL: syscall_entry must NOT use R12-R15 as scratch — they are
- * callee-saved and user code depends on them being preserved across
- * syscalls. We save user RSP and syscall number directly to the stack
- * frame instead.
- */
-
 .intel_syntax noprefix
 .text
 

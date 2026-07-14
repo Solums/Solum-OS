@@ -17,26 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * PS/2 keyboard driver (i8042 controller).
- *
- * The i8042 controller exposes two I/O ports:
- *   0x60 — data port (scan code read / write)
- *   0x64 — status register (read) / command register (write)
- *
- * On every key press/release, the controller generates IRQ1 (vector
- * 33 after PIC remap). The ISR reads port 0x60 to get the scan code
- * and acknowledges the interrupt.
- *
- * We use Scan Code Set 1 (the default). Each key press produces a
- * make code; release produces the same code with bit 7 set (0x80).
- * Extended keys are prefixed with 0xE0.
- *
- * The driver maintains a ring buffer of decoded ASCII characters.
- * keyboard_read() pops characters from this buffer. Special keys
- * (Shift, CapsLock, etc.) are tracked to modify the character set.
- */
-
 #ifndef KEYBOARD_H
 #define KEYBOARD_H
 

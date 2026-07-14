@@ -48,15 +48,16 @@ include makes/riscv64.mk
 endif
 
 # Build initramfs (userlib, ld.so, programs, tcc, initramfs cpio).
-# The initramfs/initramfs file is the actual cpio archive. This rule
-# delegates to the sub-Makefile which handles incremental rebuilds.
-initramfs/initramfs:
-	$(A)make --no-print-directory -C initramfs all
+# Pass ARCH/CC/LD/AS down so the initramfs sub-Makefile picks the
+# right cross-compiler. The initramfs/build/$(ARCH)/initramfs file is
+# the actual cpio archive.
+initramfs/build/$(ARCH)/initramfs:
+	$(A)make --no-print-directory -C initramfs all ARCH=$(ARCH) CC=$(CC) LD=$(LD) AS=$(AS)
 
-# assets/initramfs is copied from initramfs/initramfs. Listed as a
-# prerequisite of $(ISO) so make builds it before packing the ISO.
-assets/initramfs: initramfs/initramfs
-	@cp initramfs/initramfs assets/initramfs
+# assets/initramfs is copied from the arch-specific build output.
+# Listed as a prerequisite of $(ISO) so make builds it before packing.
+assets/initramfs: initramfs/build/$(ARCH)/initramfs
+	@cp initramfs/build/$(ARCH)/initramfs assets/initramfs
 
 iso: $(ISO)
 
@@ -136,4 +137,4 @@ prep:
 
 	@printf "\033[1;32m[OK]\033[0m Preperation work\n"
 
-.PHONY: iso info clean prep initramfs/initramfs
+.PHONY: iso info clean prep

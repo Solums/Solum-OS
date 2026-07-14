@@ -17,31 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * x86_64 CPU-feature enablement.
- *
- * After Limine drops us into long mode a handful of security-relevant
- * CR4 bits are still clear by default. We enable them here so the
- * kernel benefits from:
- *
- *   - UMIP  (CR4.UMIP, bit 11)  — user SGDT/SIDT/SLDT/STR/STR instructions
- *                                 become privileged, blocking some info leaks.
- *   - SMEP  (CR4.SMEP, bit 20)  — supervisor cannot fetch instructions
- *                                 from user pages, blocking ret2user.
- *   - SMAP  (CR4.SMAP, bit 21)  — supervisor cannot read/write user pages
- *                                 without explicit AC-flag opt-in, blocking
- *                                 ret2user data attacks.
- *   - PCIDE (CR4.PCIDE, bit 17) — process-context IDs in CR3, lets us
- *                                 skip global TLB flushes on context switch.
- *
- * Each bit is set only if CPUID reports it supported, so we still boot
- * on older QEMU CPU models (e.g. `-cpu Nehalem`).
- *
- * FPU/SSE/AVX are also enabled here: CR0.EM cleared, CR0.MP set, CR4.OSFXSR
- * set, CR4.OSXMMEXCPT set. This lets floating point be used in the kernel
- * (which the compiler may emit for struct copies / va_arg promotion).
- */
-
 #include <stdint.h>
 #include <stdbool.h>
 #include "kernel/msg/printk.h"
