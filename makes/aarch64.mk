@@ -20,8 +20,8 @@
 CC := aarch64-linux-gnu-gcc
 LD := aarch64-linux-gnu-ld
 AS := aarch64-linux-gnu-as
-KELF = build/$(ARCH)/slkrnl_AA64.elf
-ISO = Solum_aarch64.iso
+KELF = build/$(ARCH)/sloskrnl_AA64
+ISO = SolumOS_aarch64.iso
 
 ifeq ($(BUILD),release)
 CFLAGS := -c -O3 -I$(INCDIR1) -I$(INCDIR2) -nostdlib -nostartfiles -nodefaultlibs -ffreestanding -z noexecstack

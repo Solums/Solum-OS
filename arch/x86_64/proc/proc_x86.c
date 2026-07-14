@@ -35,6 +35,7 @@
 #include "kernel/mm/pmm.h"
 #include "boot/li_req.h"
 #include "interrupt/idt.h"
+#include "mm/vmm_arch.h"
 #include "kernel/msg/printk.h"
 #include "kernel/msg/logk.h"
 
@@ -214,4 +215,188 @@ void arch_syscall_init(void) {
 bool arch_task_setup(struct task *t) {
     (void)t;
     return true;
+}
+
+/* -------- fork: clone the user address space --------
+ *
+ * Walk the parent's PML4 user entries (0..255), and for every present
+ * leaf 4 KiB PTE allocate a fresh physical page, copy the parent's
+ * page contents into it, and install the new PTE in the child's PML4
+ * with the same flags. Intermediate table levels are allocated on
+ * demand. Kernel-space entries (256..511) are copied verbatim from
+ * the parent so the child shares the kernel half.
+ *
+ * This is the "eager copy" variant of fork -- no copy-on-write. It's
+ * simpler and correct; the cost is a page-per-page copy at fork()
+ * time, which is fine for a small OS.
+ *
+ * Returns the physical address of the child's new PML4, or 0 on
+ * failure (in which case all allocated pages are leaked -- acceptable
+ * for an OS that doesn't yet reclaim memory aggressively).
+ */
+uint64_t arch_task_fork_clone_address_space(uint64_t parent_phys_root) {
+    /* Validate the parent root. phys_to_virt(0) returns the HHDM base
+     * (not NULL), so we must check explicitly. */
+    if (parent_phys_root == 0 || parent_phys_root == PMM_INVALID_PAGE) {
+        return 0;
+    }
+
+    /* Allocate the child's PML4. */
+    uint64_t child_pml4_phys = pmm_alloc();
+    if (child_pml4_phys == PMM_INVALID_PAGE) return 0;
+    uint64_t *child_pml4 = (uint64_t *)phys_to_virt(child_pml4_phys);
+    if (!child_pml4) { pmm_free(child_pml4_phys); return 0; }
+    memset(child_pml4, 0, PMM_PAGE_SIZE);
+
+    uint64_t *parent_pml4 = (uint64_t *)phys_to_virt(parent_phys_root);
+    if (!parent_pml4) { pmm_free(child_pml4_phys); return 0; }
+
+    /* Copy kernel-space entries (256..511) verbatim. */
+    for (int i = 256; i < 512; i++) {
+        child_pml4[i] = parent_pml4[i];
+    }
+
+    /* Walk user PML4 entries (0..255). */
+    for (int pml4i = 0; pml4i < 256; pml4i++) {
+        uint64_t pml4e = parent_pml4[pml4i];
+        if (!(pml4e & X86_PTE_PRESENT)) continue;
+
+        uint64_t *parent_pdpt = (uint64_t *)phys_to_virt(pml4e & X86_PTE_ADDR_MASK);
+        if (!parent_pdpt) continue;
+
+        /* Allocate child PDPT. */
+        uint64_t child_pdpt_phys = pmm_alloc();
+        if (child_pdpt_phys == PMM_INVALID_PAGE) return 0;
+        uint64_t *child_pdpt = (uint64_t *)phys_to_virt(child_pdpt_phys);
+        if (!child_pdpt) return 0;
+        memset(child_pdpt, 0, PMM_PAGE_SIZE);
+        /* Preserve all non-address flags (bits 0-11 + NX bit 63). */
+        child_pml4[pml4i] = child_pdpt_phys | (pml4e & ~X86_PTE_ADDR_MASK);
+
+        for (int pdpti = 0; pdpti < 512; pdpti++) {
+            uint64_t pdpe = parent_pdpt[pdpti];
+            if (!(pdpe & X86_PTE_PRESENT)) continue;
+
+            uint64_t *parent_pd = (uint64_t *)phys_to_virt(pdpe & X86_PTE_ADDR_MASK);
+            if (!parent_pd) continue;
+
+            /* Allocate child PD. */
+            uint64_t child_pd_phys = pmm_alloc();
+            if (child_pd_phys == PMM_INVALID_PAGE) return 0;
+            uint64_t *child_pd = (uint64_t *)phys_to_virt(child_pd_phys);
+            if (!child_pd) return 0;
+            memset(child_pd, 0, PMM_PAGE_SIZE);
+            child_pdpt[pdpti] = child_pd_phys | (pdpe & ~X86_PTE_ADDR_MASK);
+
+            for (int pdi = 0; pdi < 512; pdi++) {
+                uint64_t pde = parent_pd[pdi];
+                if (!(pde & X86_PTE_PRESENT)) continue;
+
+                /* 2 MiB pages: we cannot COW them safely (the parent
+                 * would see the child's writes). Refuse to fork. */
+                if (pde & X86_PTE_PS) {
+                    return 0;
+                }
+
+                uint64_t *parent_pt = (uint64_t *)phys_to_virt(pde & X86_PTE_ADDR_MASK);
+                if (!parent_pt) continue;
+
+                /* Allocate child PT. */
+                uint64_t child_pt_phys = pmm_alloc();
+                if (child_pt_phys == PMM_INVALID_PAGE) return 0;
+                uint64_t *child_pt = (uint64_t *)phys_to_virt(child_pt_phys);
+                if (!child_pt) return 0;
+                memset(child_pt, 0, PMM_PAGE_SIZE);
+                child_pd[pdi] = child_pt_phys | (pde & ~X86_PTE_ADDR_MASK);
+
+                for (int pti = 0; pti < 512; pti++) {
+                    uint64_t pte = parent_pt[pti];
+                    if (!(pte & X86_PTE_PRESENT)) continue;
+
+                    /* Allocate a new physical page for the child. */
+                    uint64_t new_phys = pmm_alloc();
+                    if (new_phys == PMM_INVALID_PAGE) return 0;
+
+                    /* Copy the parent's page contents. */
+                    void *src = phys_to_virt(pte & X86_PTE_ADDR_MASK);
+                    void *dst = phys_to_virt(new_phys);
+                    if (!src || !dst) return 0;
+                    memcpy(dst, src, PMM_PAGE_SIZE);
+
+                    /* Preserve all non-address flags including NX (bit 63). */
+                    child_pt[pti] = new_phys | (pte & ~X86_PTE_ADDR_MASK);
+                }
+            }
+        }
+    }
+
+    return child_pml4_phys;
+}
+
+/* -------- arch_task_free_address_space --------
+ *
+ * Walk the user portion of a PML4 (entries 0..255) and free every
+ * page-table page (PDPT, PD, PT) and every leaf user physical page.
+ * Kernel-space entries (256..511) are shared and NOT freed.
+ *
+ * Called from task_exit / task_wait to release the address space of
+ * a dying process. This is the inverse of arch_task_fork_clone_address_space
+ * and also handles the page tables created by arch_task_map_user / the
+ * ELF loader.
+ */
+void arch_task_free_address_space(uint64_t pml4_phys) {
+    if (pml4_phys == 0 || pml4_phys == PMM_INVALID_PAGE) return;
+    uint64_t *pml4 = (uint64_t *)phys_to_virt(pml4_phys);
+    if (!pml4) return;
+
+    for (int pml4i = 0; pml4i < 256; pml4i++) {
+        uint64_t pml4e = pml4[pml4i];
+        if (!(pml4e & X86_PTE_PRESENT)) continue;
+
+        uint64_t *pdpt = (uint64_t *)phys_to_virt(pml4e & X86_PTE_ADDR_MASK);
+        if (!pdpt) continue;
+
+        for (int pdpti = 0; pdpti < 512; pdpti++) {
+            uint64_t pdpe = pdpt[pdpti];
+            if (!(pdpe & X86_PTE_PRESENT)) continue;
+
+            /* 1 GiB huge page (PDPTE.PS=1) — free the single page. */
+            if (pdpe & X86_PTE_PS) {
+                pmm_free(pdpe & X86_PTE_ADDR_MASK);
+                continue;
+            }
+
+            uint64_t *pd = (uint64_t *)phys_to_virt(pdpe & X86_PTE_ADDR_MASK);
+            if (!pd) continue;
+
+            for (int pdi = 0; pdi < 512; pdi++) {
+                uint64_t pde = pd[pdi];
+                if (!(pde & X86_PTE_PRESENT)) continue;
+
+                /* 2 MiB huge page (PDE.PS=1) — free the single page. */
+                if (pde & X86_PTE_PS) {
+                    pmm_free(pde & X86_PTE_ADDR_MASK);
+                    continue;
+                }
+
+                uint64_t *pt = (uint64_t *)phys_to_virt(pde & X86_PTE_ADDR_MASK);
+                if (!pt) continue;
+
+                for (int pti = 0; pti < 512; pti++) {
+                    uint64_t pte = pt[pti];
+                    if (!(pte & X86_PTE_PRESENT)) continue;
+                    /* Free the leaf user physical page. */
+                    pmm_free(pte & X86_PTE_ADDR_MASK);
+                }
+                /* Free the PT itself. */
+                pmm_free(pde & X86_PTE_ADDR_MASK);
+            }
+            /* Free the PD itself. */
+            pmm_free(pdpe & X86_PTE_ADDR_MASK);
+        }
+        /* Free the PDPT itself. */
+        pmm_free(pml4e & X86_PTE_ADDR_MASK);
+    }
+    /* Free the PML4 itself. */
+    pmm_free(pml4_phys);
 }

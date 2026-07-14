@@ -83,4 +83,13 @@ void arch_syscall_init(void);
  * is filled in, before the task is first scheduled. */
 bool arch_task_setup(struct task *t);
 
+/* Per-arch task creation hook: called after the generic task struct
+ * is filled in, before the task is first scheduled. */
+bool arch_task_setup(struct task *t);
+
+/* fork() support -- not yet implemented on riscv64. task_fork() will
+ * return -1 (failure) when called. */
+uint64_t arch_task_fork_clone_address_space(uint64_t parent_phys_root);
+void arch_fork_child_return(void) __attribute__((noreturn));
+
 #endif /* PROC_ARCH_H */

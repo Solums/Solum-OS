@@ -111,11 +111,34 @@ static int gen_static_file(const char *name, char *buf, size_t bufsz, size_t *ou
         pos += uitoa(scheduler_ticks, buf + pos);
         buf[pos++] = '\n';
     } else if (strcmp(name, "cpuinfo") == 0) {
-        const char *info = "arch: x86_64\nvendor: Solum\n";
-        memcpy(buf + pos, info, strlen(info)); pos += strlen(info);
+        /* Build cpuinfo dynamically from the running architecture. */
+        const char *arch;
+#if defined(__x86_64__)
+        arch = "x86_64";
+#elif defined(__aarch64__)
+        arch = "aarch64";
+#elif defined(__riscv) && __riscv_xlen == 64
+        arch = "riscv64";
+#else
+        arch = "unknown";
+#endif
+        const char *pfx = "arch: ";
+        memcpy(buf + pos, pfx, strlen(pfx)); pos += strlen(pfx);
+        memcpy(buf + pos, arch, strlen(arch)); pos += strlen(arch);
+        buf[pos++] = '\n';
+        const char *vendor = "vendor: Solum OS\n";
+        memcpy(buf + pos, vendor, strlen(vendor)); pos += strlen(vendor);
     } else if (strcmp(name, "hostname") == 0) {
-        const char *hn = "solum\n";
-        memcpy(buf + pos, hn, strlen(hn)); pos += strlen(hn);
+        /* Read hostname from /System/Config/HostName (dynamic). */
+        int hfd = vfs_open("/System/Config/HostName", O_RDONLY, 0);
+        if (hfd >= 0) {
+            ssize_t hn = vfs_read(hfd, buf + pos, bufsz - pos - 1);
+            vfs_close(hfd);
+            if (hn > 0) pos += (size_t)hn;
+            else { buf[pos++] = '\n'; }
+        } else {
+            buf[pos++] = '\n';
+        }
     } else {
         return -1;
     }
@@ -139,6 +162,10 @@ static int gen_pid_status(int pid, char *buf, size_t bufsz, size_t *out_len) {
 
     k = "Name: "; memcpy(buf + pos, k, strlen(k)); pos += strlen(k);
     memcpy(buf + pos, t->name, strlen(t->name)); pos += strlen(t->name);
+    buf[pos++] = '\n';
+
+    k = "PPid: "; memcpy(buf + pos, k, strlen(k)); pos += strlen(k);
+    pos += uitoa(t->parent ? t->parent->pid : 0, buf + pos);
     buf[pos++] = '\n';
 
     k = "State: "; memcpy(buf + pos, k, strlen(k)); pos += strlen(k);
@@ -317,6 +344,16 @@ static int procfs_root_lookup(struct vnode *v, const char *name, struct vnode **
         }
     }
 
+    /* Handle "self" -- resolves to current task's PID directory. */
+    if (strcmp(name, "self") == 0) {
+        extern task_t *current_task;
+        if (!current_task) return -1;
+        char pidbuf[16];
+        uitoa(current_task->pid, pidbuf);
+        /* Recurse with the numeric PID. */
+        return procfs_root_lookup(v, pidbuf, out);
+    }
+
     /* Check if name is a numeric PID. */
     int pid = parse_pid(name);
     if (pid < 0) return -1;
@@ -354,11 +391,18 @@ static int procfs_root_readdir(struct vnode *v, size_t index,
         return 0;
     }
 
+    /* "self" symlink comes first (index 2). */
+    if (index == 2) {
+        strncpy(name, "self", name_sz - 1); name[name_sz - 1] = '\0';
+        if (type_out) *type_out = VFS_FT_DIR;
+        return 0;
+    }
+
     /* Count static children. */
     size_t static_count = 0;
     for (struct vnode *c = v->first_child; c; c = c->next_sibling) static_count++;
 
-    size_t real_index = index - 2;
+    size_t real_index = index - 3;  /* skip ".", "..", "self" */
     if (real_index < static_count) {
         /* Return a static file. */
         size_t i = 0;
@@ -373,6 +417,7 @@ static int procfs_root_readdir(struct vnode *v, size_t index,
 
     /* After static files, enumerate active PIDs dynamically. */
     real_index -= static_count;
+    if (real_index == (size_t)-1) return -1;  /* underflow guard */
 
     /* Walk the task table. */
     extern task_t task_table[];

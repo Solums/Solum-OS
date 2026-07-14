@@ -17,11 +17,23 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+/*
+ * Kernel logging subsystem.
+ *
+ * TTY: only level <= KERN_ERR (0-3) goes to console.
+ * Log file: ALL levels go to /System/Log/kernel.log after logk_init().
+ */
+
 #include "kernel/msg/printk.h"
 #include "kernel/msg/vsnprintk.h"
 #include "drivers/tty.h"
 #include "solum.h"
 #include "kernel/msg/logk.h"
+#include "kernel/fs/vfs.h"
+
+#define LOG_TTY_LEVEL  3   /* KERN_ERR: only 0-3 go to console */
+
+static int log_fd = -1;
 
 static const char *level_tag(int level)
 {
@@ -35,6 +47,23 @@ static const char *level_tag(int level)
         case 6: return "[INFO] ";
         case 7: return "[DEBUG] ";
         default: return "[INFO] ";
+    }
+}
+
+void logk_init(void)
+{
+    /* Create /System/Log directory if it doesn't exist (it's also
+     * created by vfs_init, but we call this defensively). */
+    vfs_mkdir("/System/Log", 0755);
+
+    /* Open (or create) the kernel log file. We use O_WRONLY|O_CREAT|O_TRUNC
+     * so each boot starts with a fresh log — matching the behaviour of
+     * most simple kernels. A persistent log would use O_APPEND instead. */
+    int fd = vfs_open("/System/Log/kernel.log",
+                      O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        log_fd = fd;
+        logk(KERN_INFO "LOG: kernel log started at /System/Log/kernel.log\n");
     }
 }
 
@@ -52,13 +81,23 @@ static int printk_with_level(int level, const char *format, va_list args)
     if (msg_len < 0) msg_len = 0;
 
     size_t total = tlen + (size_t)msg_len;
-    tty_write(kbuf, total);
+
+    /* Console output: only critical messages (level <= LOG_TTY_LEVEL). */
+    if (level <= LOG_TTY_LEVEL) {
+        tty_write(kbuf, total);
+    }
+
+    /* Log file: ALL messages, if the log file is open. */
+    if (log_fd >= 0) {
+        vfs_write(log_fd, kbuf, total);
+    }
+
     return (int)total;
 }
 
 void logk(const char *format, ...)
 {
-    int level = 6;
+    int level = 6;  /* default KERN_INFO */
     const char *p = format;
 
     if (*p == '<') {
@@ -77,10 +116,12 @@ void logk(const char *format, ...)
         }
     }
 
-    if (level <= LOG_SHOW_LEVEL) {
-        va_list args;
-        va_start(args, format);
-        printk_with_level(level, format, args);
-        va_end(args);
-    }
+    /* Always process the message: it may go to the log file even if
+     * it's below the TTY threshold. The only reason to skip entirely
+     * is if neither channel is active (no TTY filter match AND no log
+     * file) — but we always call printk_with_level so it can decide. */
+    va_list args;
+    va_start(args, format);
+    printk_with_level(level, format, args);
+    va_end(args);
 }

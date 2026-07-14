@@ -67,7 +67,7 @@ struct initramfs_entry {
     bool     is_dir;
 };
 
-#define INITRAMFS_MAX_ENTRIES 64
+#define INITRAMFS_MAX_ENTRIES 512
 static struct initramfs_entry entries[INITRAMFS_MAX_ENTRIES];
 static size_t entry_count = 0;
 
@@ -244,10 +244,9 @@ void initramfs_mount(const void *data, size_t size) {
 
         e->data = (uint8_t *)file_data;
         e->size = filesize;
-        e->is_dir = (mode & 0040000) == 0040000;  /* S_IFDIR */
+        e->is_dir = (mode & 0040000) == 0040000;
         entry_count++;
 
-        /* Advance to the next entry. */
         p = file_data + data_padded;
     }
 
@@ -262,7 +261,7 @@ void initramfs_mount(const void *data, size_t size) {
         if (!name || !*name) continue;
 
         /* Build absolute path. */
-        char path[256];
+        char path[VFS_MAX_PATH];
         if (name[0] == '/') {
             strncpy(path, name, sizeof(path) - 1);
             path[sizeof(path) - 1] = '\0';
@@ -274,13 +273,32 @@ void initramfs_mount(const void *data, size_t size) {
 
         if (entries[i].is_dir) {
             vfs_mkdir(path, 0755);
-            logk(KERN_DEBUG "INITRAMFS: mkdir %s\n", path);
         } else {
+            /* Create intermediate parent directories for nested paths
+             * like "Library/include/sys/mman.h". */
+            char parent[VFS_MAX_PATH];
+            strncpy(parent, path, sizeof(parent) - 1);
+            parent[sizeof(parent) - 1] = '\0';
+            for (char *p = parent + 1; *p; p++) {
+                if (*p == '/') {
+                    *p = '\0';
+                    vfs_mkdir(parent, 0755);
+                    *p = '/';
+                }
+            }
+            /* Also mkdir the immediate parent. */
+            char *last_slash = NULL;
+            for (char *p = parent; *p; p++) if (*p == '/') last_slash = p;
+            if (last_slash) {
+                *last_slash = '\0';
+                vfs_mkdir(parent, 0755);
+                *last_slash = '/';
+            }
+
             int ffd = vfs_open(path, O_WRONLY | O_CREAT, 0755);
             if (ffd >= 0) {
-                ssize_t w = vfs_write(ffd, entries[i].data, entries[i].size);
+                vfs_write(ffd, entries[i].data, entries[i].size);
                 vfs_close(ffd);
-                logk(KERN_DEBUG "INITRAMFS: %s (wrote %d bytes)\n", path, (int)w);
             } else {
                 logk(KERN_ERR "INITRAMFS: cannot create %s (fd=%d)\n", path, ffd);
             }

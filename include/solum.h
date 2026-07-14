@@ -44,7 +44,9 @@
 #define DEV_NUM         1               // alpha[1-N]/beta[1-N]/rc[1-N]
 
 
-#define LOG_SHOW_LEVEL  7
+/* Kernel logging: messages at level <= KERN_ERR go to the TTY console.
+ * ALL messages (any level) are written to /System/Log/kernel.log once
+ * logk_init() has been called. See kernel/msg/logk.c. */
 // YOU CAN ONLY MODIFY THERE SAFELY
 
 // translate to str (DON'T MODIFY UNLESS YOU KNOW WHAT YOU ARE DOING)

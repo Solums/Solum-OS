@@ -37,6 +37,23 @@
 .equ TASK_USER_RIP,         80
 .equ TASK_USER_RSP,         88
 .equ TASK_USER_RFLAGS,      96
+.equ TASK_FORK_RBX,          952
+.equ TASK_FORK_RCX,          960
+.equ TASK_FORK_RDX,          968
+.equ TASK_FORK_RBP,          976
+.equ TASK_FORK_RSI,          984
+.equ TASK_FORK_RDI,          992
+.equ TASK_FORK_R8,           1000
+.equ TASK_FORK_R9,           1008
+.equ TASK_FORK_R10,          1016
+.equ TASK_FORK_R11,          1024
+.equ TASK_FORK_R12,          1032
+.equ TASK_FORK_R13,          1040
+.equ TASK_FORK_R14,          1048
+.equ TASK_FORK_R15,          1056
+.equ TASK_FORK_RSP,          1064
+.equ TASK_FPU_STATE,         1344
+.equ TASK_FPU_USED,          1856
 
 /* Segment selectors. */
 .equ KERNEL_CS,  0x08
@@ -53,6 +70,14 @@ arch_context_switch:
     push r13
     push r14
     push r15
+
+    /* Save FPU/SSE state of prev (rdi). Eager save: every context
+     * switch saves outgoing FP state and restores incoming. FXSAVE
+     * requires 16-byte aligned buffer; task_t::fpu_state is aligned. */
+    test byte ptr [rdi + TASK_FPU_USED], 1
+    jz .Lno_fpu_save
+    fxsave64 [rdi + TASK_FPU_STATE]
+.Lno_fpu_save:
 
     mov [rdi + TASK_KERNEL_RSP], rsp
     mov rsp, [rsi + TASK_KERNEL_RSP]
@@ -71,6 +96,12 @@ arch_context_switch:
     call arch_set_kernel_stack
     pop rsi
     pop rdi
+
+    /* Restore FPU/SSE state of next (rsi). */
+    test byte ptr [rsi + TASK_FPU_USED], 1
+    jz .Lno_fpu_restore
+    fxrstor64 [rsi + TASK_FPU_STATE]
+.Lno_fpu_restore:
 
     pop r15
     pop r14
@@ -238,7 +269,8 @@ syscall_entry:
      * but may have been clobbered. Read it back. */
     mov rax, [rsp + SV_RAX]
     mov [rsp + SF_NR], rax
-    mov qword ptr [rsp + SF_ARCH], 0
+    lea rax, [rsp + SV_RAX]
+    mov [rsp + SF_ARCH], rax
 
     /* ---- Build IRET frame ---- */
     mov rax, [rsp + SV_RCX]      /* user RIP */
@@ -296,3 +328,64 @@ arch_read_page_table_root:
 arch_write_page_table_root:
     mov cr3, rdi
     ret
+
+/* -------- fork child return trampoline --------
+ *
+ * When a fork() child is first scheduled, arch_context_switch "returns"
+ * into this function. It reads the saved parent user-mode register
+ * snapshot from the current task struct (populated by sys_fork), forces
+ * RAX=0 (the child's return value), then IRETs to user mode at the
+ * same instruction the parent was at when it called fork.
+ *
+ * Clobbers: everything. Does not return.
+ */
+.global arch_fork_child_return
+arch_fork_child_return:
+    mov rdi, [rip + current_task]
+
+    /* Set TSS.rsp0 to this task's kernel stack top. */
+    push rdi
+    mov rdi, [rdi + TASK_KERNEL_STACK_TOP]
+    call arch_set_kernel_stack
+    pop rdi
+
+    /* Load user segment registers. */
+    mov ax, USER_DS
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+
+    /* Load all GPRs from the saved snapshot. RAX is forced to 0. */
+    mov rax, 0
+    mov rbx, [rdi + TASK_FORK_RBX]
+    mov rcx, [rdi + TASK_FORK_RCX]     /* user RIP */
+    mov rdx, [rdi + TASK_FORK_RDX]
+    mov rbp, [rdi + TASK_FORK_RBP]
+    mov rsi, [rdi + TASK_FORK_RSI]
+    mov r8,  [rdi + TASK_FORK_R8]
+    mov r9,  [rdi + TASK_FORK_R9]
+    mov r10, [rdi + TASK_FORK_R10]
+    mov r11, [rdi + TASK_FORK_R11]     /* user RFLAGS */
+    mov r12, [rdi + TASK_FORK_R12]
+    mov r13, [rdi + TASK_FORK_R13]
+    mov r14, [rdi + TASK_FORK_R14]
+    mov r15, [rdi + TASK_FORK_R15]
+
+    /* Push the IRET frame: SS, RSP, RFLAGS, CS, RIP.
+     * We must read TASK_FORK_RSP before we clobber rdi, then load the
+     * real user rdi from TASK_FORK_RDI. Use rax as scratch (rax will
+     * be forced to 0 for the child return value AFTER iret sets it —
+     * but iretq doesn't set rax, so we set rax=0 first, then load rdi). */
+    push USER_DS
+    push qword ptr [rdi + TASK_FORK_RSP]   /* user RSP */
+    push r11                                /* user RFLAGS */
+    push USER_CS
+    push rcx                                /* user RIP */
+
+    /* Now load the real user rdi value. */
+    mov rdi, [rdi + TASK_FORK_RDI]
+
+    /* IRET to user mode. rax=0 (child fork return), all other GPRs
+     * restored from the parent snapshot. */
+    iretq

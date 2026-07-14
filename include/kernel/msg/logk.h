@@ -31,6 +31,13 @@
 #define KERN_INFO   "<6>"
 #define KERN_DEBUG  "<7>"
 
+/* Open /System/Log/kernel.log and begin recording all log messages to
+ * it. Called from init/main.c right after the "Welcome to Solum OS"
+ * banner. Before this call, logk() output goes only to the TTY
+ * (filtered by level). After this call, ALL levels are written to the
+ * log file; the TTY still only shows level <= KERN_ERR. */
+void logk_init(void);
+
 void logk(const char *format, ...);
 
 #endif

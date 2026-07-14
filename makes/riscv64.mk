@@ -20,8 +20,8 @@
 CC := riscv64-linux-gnu-gcc
 LD := riscv64-linux-gnu-ld
 AS := riscv64-linux-gnu-as
-KELF = build/$(ARCH)/slkrnl_RC64.elf
-ISO = Solum_riscv64.iso
+KELF = build/$(ARCH)/sloskrnl_RC64
+ISO = SolumOS_riscv64.iso
 
 ifeq ($(BUILD),release)
 CFLAGS := -c -O3 -I$(INCDIR1) -I$(INCDIR2) -nostdlib -nostartfiles -nodefaultlibs -ffreestanding -z noexecstack

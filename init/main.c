@@ -37,6 +37,7 @@
 #include "drivers/port/port.h"
 #include "interrupt/idt.h"
 #include "drivers/input/keyboard.h"
+#include "drivers/video/screen.h"
 #endif
 #if defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64)
 #include "interrupt/cache.h"
@@ -53,12 +54,67 @@
 #include "kernel/syscall/syscall.h"
 #include "proc/proc_arch.h"
 
-/* -------- Timer IRQ handler for preemption -------- */
+/* -------- Timer IRQ handler for preemption + cursor blink -------- */
 static int timer_irq_handler(void *ctx) {
     (void)ctx;
     scheduler_tick();
+#ifdef __x86_64__
+    /* Blink the cursor on the framebuffer. */
+    screen_blink_tick();
+#endif
     return IRQ_HANDLED;
 }
+
+#ifdef __x86_64__
+/* -------- #NM handler (Device Not Available, vector 7) --------
+ *
+ * Fires when a task executes an FP/SSE instruction and CR0.TS is set.
+ * With eager FPU save (fxsave/fxrstor on every context switch), TS is
+ * always clear, so this handler should never fire. If it does, we
+ * initialise the FPU for the current task and mark it as having used
+ * FP, so future context switches will save/restore its state. */
+static int nm_handler(void *ctx) {
+    (void)ctx;
+    /* Clear TS so FP instructions work. */
+    __asm__ volatile ("clts");
+    if (current_task && !current_task->fpu_used) {
+        /* Initialise the FPU state to a clean slate. fninit zeroes
+         * the x87 registers; ldmxcsr with a default MXCSR handles SSE. */
+        __asm__ volatile ("fninit");
+        static const uint8_t default_mxcsr[4] = {0x80, 0x1F, 0x00, 0x00}; /* 0x1F80 */
+        __asm__ volatile ("ldmxcsr %0" : : "m"(default_mxcsr));
+        current_task->fpu_used = true;
+    }
+    return IRQ_HANDLED;
+}
+#endif
+
+#ifdef __x86_64__
+/* -------- Serial input IRQ handler (COM1, IRQ4) -------- */
+static int serial_irq_handler(void *ctx) {
+    (void)ctx;
+    /* Read all available bytes from the UART and push them into the
+     * unified TTY input ring. The 8250 UART raises IRQ4 when the
+     * data-available bit (LSR bit 0) is set. */
+    for (int i = 0; i < 64; i++) {  /* bounded loop to prevent stall */
+        uint8_t lsr = inb(SERIAL_COM1 + 5);
+        if (!(lsr & 0x01)) break;  /* no data ready */
+        char c = inb(SERIAL_COM1);
+        tty_input_push(c);
+    }
+    return IRQ_HANDLED;
+}
+
+/* Enable received-data interrupts on COM1. */
+static void serial_enable_rx_irq(void) {
+    /* Read IER (Interrupt Enable Register) at offset 1.
+     * DLAB must be 0 (it is, after serial_init sets LCR=0x03). */
+    uint8_t ier = inb(SERIAL_COM1 + 1);
+    /* Set bit 0 (Received Data Available Interrupt Enable). */
+    ier |= 0x01;
+    outb(SERIAL_COM1 + 1, ier);
+}
+#endif
 
 #ifdef __x86_64__
 static void pit_init(uint32_t freq) {
@@ -93,16 +149,27 @@ void kernel_main(void) {
     vfs_init();
 
 #ifdef __x86_64__
-    /* Timer — configured but IRQ masked for now. Preemptive scheduling
+    /* Timer at 100 Hz, driving preemptive scheduling + cursor blink.
      * from IRQ context needs a deferred-switch mechanism. */
     interrupt_register(32, timer_irq_handler, NULL);
-    pit_init(100);
-    logk(KERN_INFO "TIMER: PIT initialised at 100 Hz (IRQ masked)\n");
 
-    /* Keyboard — IRQ1 (vector 33). Unmasked so the shell can read input. */
+    /* #NM (Device Not Available, vector 7) — handles lazy FPU init. */
+    interrupt_register(7, nm_handler, NULL);
+    pit_init(100);
+    logk(KERN_INFO "TIMER: PIT initialised at 100 Hz (preemptive)\n");
+
+    /* Keyboard — IRQ1 (vector 33). */
     keyboard_init();
-    /* Unmask IRQ1 on the PIC (bit 1 of port 0x21). */
-    outb(0x21, inb(0x21) & ~0x02u);
+
+    /* Serial input — IRQ4 (vector 36). Enable RX interrupts on COM1
+     * so keystrokes from the serial console (e.g. QEMU -serial stdio)
+     * reach the unified TTY input ring. */
+    interrupt_register(36, serial_irq_handler, NULL);
+    serial_enable_rx_irq();
+
+    /* Unmask IRQ0 (timer), IRQ1 (keyboard), and IRQ4 (serial) on the
+     * master PIC. IRQ4 is bit 4 of the mask register. */
+    outb(0x21, inb(0x21) & ~0x13u);  /* bits 0,1,4 = IRQ0,1,4 */
 #endif
 
     /* Process scheduler + syscall layer. */
@@ -138,7 +205,12 @@ void kernel_main(void) {
     logk(KERN_INFO "KERNEL: enabling interrupts, entering idle loop\n");
     interrupt_enable();
 
-    printk("\nWelcome to Solum OS "VER_FUL"\n");
+    printk("\nWelcome to Solum OS "VER_USR"\n");
+
+    /* Start recording kernel logs to /System/Log/kernel.log. From this
+     * point on, all logk() messages (any level) are appended to the
+     * log file; only level <= KERN_ERR still goes to the TTY. */
+    logk_init();
 
     schedule();
     for (;;) {

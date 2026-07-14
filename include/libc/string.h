@@ -101,7 +101,7 @@ long strtol(const char *str, char **endptr, int base);
 unsigned long strtoul(const char *str, char **endptr, int base);
 
 /* -------- duplicate (kernel-safe; backed by kmalloc) --------
- * strdup/strndup are declared here but implemented in libc/string.c
+ * strdup/strndup are declared here but implemented in libk/string.c
  * using the kernel heap. Callers must kfree() the result. */
 
 char *strdup(const char *s);

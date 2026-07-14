@@ -20,19 +20,24 @@
 /*
  * PS/2 keyboard driver implementation.
  *
- * Scan Code Set 1 make-code → ASCII table. We handle:
+ * Scan Code Set 1 make-code -> ASCII table. We handle:
  *   - Letters a-z (with Shift and CapsLock)
  *   - Digits 0-9 (with Shift for symbols)
  *   - Common punctuation
  *   - Enter, Backspace, Space, Tab, Escape
- *   - Arrow keys (extended, 0xE0-prefixed) — not yet fully decoded
+ *   - Arrow keys (extended, 0xE0-prefixed) -> ANSI escape sequences
+ *   - Home, End, Delete, PageUp, PageDown
+ *   - Ctrl+key combinations (Ctrl+C = 0x03, Ctrl+D = 0x04, etc.)
  *
- * Unsupported keys are silently dropped.
+ * Decoded characters are pushed into the unified TTY input ring
+ * (tty_input_push) so both the keyboard and serial port feed the
+ * same buffer.
  */
 
 #include <stdint.h>
 #include "drivers/input/keyboard.h"
 #include "drivers/port/port.h"
+#include "drivers/tty.h"
 #include "kernel/interrupt/interrupt.h"
 #include "kernel/msg/logk.h"
 #include "libc/string.h"
@@ -46,17 +51,12 @@
 #define KBD_STAT_OUT_BUF  0x01   /* output buffer full (data available) */
 #define KBD_STAT_IN_BUF   0x02   /* input buffer full (controller busy) */
 
-/* Ring buffer of decoded characters. */
-static char    kbd_buf[KBD_BUF_SIZE];
-static size_t  kbd_head = 0;   /* write position */
-static size_t  kbd_tail = 0;   /* read position */
-static volatile bool kbd_full = false;
-
 /* Modifier state. */
 static bool shift_held  = false;
+static bool ctrl_held   = false;
 static bool caps_lock   = false;
 
-/* Scan Code Set 1 → ASCII (unshifted). Index = make code. */
+/* Scan Code Set 1 -> ASCII (unshifted). Index = make code. */
 static const char scancode_set1_lower[128] = {
     /* 00-07 */ 0,    0x1B, '1',  '2',  '3',  '4',  '5',  '6',
     /* 08-0F */ '7',  '8',  '9',  '0',  '-',  '=',  0x08, 0x09,
@@ -96,26 +96,59 @@ static const char scancode_set1_upper[128] = {
     /* 78-7F */ 0,    0,    0,    0,    0,    0,    0,    0,
 };
 
-/* -------- ring buffer helpers -------- */
-
-static void kbd_push(char c) {
-    if (kbd_full) return;   /* drop if full */
-    kbd_buf[kbd_head] = c;
-    kbd_head = (kbd_head + 1) % KBD_BUF_SIZE;
-    if (kbd_head == kbd_tail) kbd_full = true;
+/* Push a decoded character into the TTY input ring. */
+static void push_char(char c) {
+    tty_input_push(c);
 }
 
-static char kbd_pop(void) {
-    char c = kbd_buf[kbd_tail];
-    kbd_tail = (kbd_tail + 1) % KBD_BUF_SIZE;
-    kbd_full = false;
-    return c;
+/* Push a multi-character ANSI escape sequence into the input ring. */
+static void push_escape(const char *seq) {
+    while (*seq) {
+        tty_input_push(*seq++);
+    }
 }
 
 /* -------- scan code decoding -------- */
 
+static void handle_extended_key(uint8_t make_code, bool released) {
+    if (released) return;  /* ignore releases for extended keys */
+
+    switch (make_code) {
+        case 0x48:  /* Up arrow */
+            push_escape("\x1B[A");
+            break;
+        case 0x50:  /* Down arrow */
+            push_escape("\x1B[B");
+            break;
+        case 0x4D:  /* Right arrow */
+            push_escape("\x1B[C");
+            break;
+        case 0x4B:  /* Left arrow */
+            push_escape("\x1B[D");
+            break;
+        case 0x47:  /* Home */
+            push_escape("\x1B[H");
+            break;
+        case 0x4F:  /* End */
+            push_escape("\x1B[F");
+            break;
+        case 0x53:  /* Delete */
+            push_escape("\x1B[3~");
+            break;
+        case 0x49:  /* PageUp */
+            push_escape("\x1B[5~");
+            break;
+        case 0x51:  /* PageDown */
+            push_escape("\x1B[6~");
+            break;
+        default:
+            /* Other extended keys (e.g. numpad arrows) — ignore. */
+            break;
+    }
+}
+
 static void handle_scancode(uint8_t code) {
-    /* Extended key prefix — ignore the 0xE0, handle the next code. */
+    /* Extended key prefix — handle the next code as extended. */
     static bool extended = false;
     if (code == 0xE0) {
         extended = true;
@@ -133,9 +166,22 @@ static void handle_scancode(uint8_t code) {
         extended = false;
         return;
     }
+    if (make_code == 0x1D) {
+        /* Left Ctrl / Right Ctrl (extended 0xE0 0x1D is Right Ctrl) */
+        ctrl_held = !released;
+        extended = false;
+        return;
+    }
     if (make_code == 0x3A && !released) {
         /* CapsLock toggle on make (not repeat). */
         caps_lock = !caps_lock;
+        extended = false;
+        return;
+    }
+
+    /* Handle extended keys (arrows, Home, End, Delete, etc.). */
+    if (extended) {
+        handle_extended_key(make_code, released);
         extended = false;
         return;
     }
@@ -148,7 +194,7 @@ static void handle_scancode(uint8_t code) {
 
     /* Look up the character. */
     char c = 0;
-    if (!extended && make_code < 128) {
+    if (make_code < 128) {
         if (shift_held) {
             c = scancode_set1_upper[make_code];
             /* For letters, CapsLock inverts Shift. */
@@ -164,8 +210,30 @@ static void handle_scancode(uint8_t code) {
         }
     }
 
+    /* Handle Ctrl+key combinations. */
+    if (ctrl_held && c) {
+        if (c >= 'a' && c <= 'z') {
+            /* Ctrl+a = 0x01, Ctrl+b = 0x02, ..., Ctrl+z = 0x1A */
+            c = c - 'a' + 1;
+        } else if (c >= 'A' && c <= 'Z') {
+            c = c - 'A' + 1;
+        } else if (c == ' ') {
+            c = 0x00;  /* Ctrl+Space = NUL */
+        } else if (c == 0x0D) {
+            /* Ctrl+Enter — pass through as-is. */
+        } else if (c == 0x08) {
+            /* Ctrl+Backspace — pass through. */
+        } else {
+            /* Other Ctrl+key combos: only pass through if the result
+             * is a control character (0x01-0x1F). */
+            if (c < 0x20 || c > 0x7E) {
+                c = 0;  /* don't push */
+            }
+        }
+    }
+
     if (c) {
-        kbd_push(c);
+        push_char(c);
     }
 
     extended = false;
@@ -198,26 +266,9 @@ void keyboard_init(void) {
 }
 
 bool keyboard_has_data(void) {
-    return kbd_full || (kbd_head != kbd_tail);
+    return tty_input_has_data();
 }
 
 size_t keyboard_read(char *buf, size_t count) {
-    size_t n = 0;
-    while (n < count) {
-        /* Spin-wait until a character is available.
-         * SYSCALL clears IF (via FMASK), so we must re-enable
-         * interrupts here — otherwise the keyboard IRQ never fires
-         * and we block forever. */
-        while (!keyboard_has_data()) {
-            __asm__ volatile ("sti; hlt");
-        }
-        /* Disable interrupts while reading from the buffer to avoid
-         * a race with the IRQ handler. */
-        __asm__ volatile ("cli");
-        buf[n++] = kbd_pop();
-        __asm__ volatile ("sti");
-    }
-    /* Restore IF=0 to match the SYSCALL entry state. */
-    __asm__ volatile ("cli");
-    return n;
+    return tty_input_read(buf, count);
 }
