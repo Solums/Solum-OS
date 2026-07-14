@@ -141,10 +141,6 @@ void pmm_init(void) {
         return;
     }
 
-    logk(KERN_INFO "PMM: %llu pages total, bitmap needs %llu bytes, HHDM offset=%lX\n",
-           (unsigned long long)max_page,
-           (unsigned long long)pmm_bitmap_bytes,
-           (unsigned long long)hhdm_request.response->offset);
 
     /* Find a usable physical region big enough for the bitmap.
      * Skip the first 1 MiB to avoid BIOS/firmware structures. */
@@ -165,10 +161,6 @@ void pmm_init(void) {
 
             if (region_len >= pmm_bitmap_bytes) {
                 bitmap_phys = region_start;
-                logk(KERN_DEBUG "PMM: bitmap placed at phys %lX (region %lX..%lX)\n",
-                       (unsigned long long)bitmap_phys,
-                       (unsigned long long)e->base,
-                       (unsigned long long)(e->base + e->length));
                 break;
             }
         }
@@ -188,13 +180,10 @@ void pmm_init(void) {
         return;
     }
 
-    logk(KERN_DEBUG "PMM: bitmap virtual address %p, clearing %llu bytes...\n",
-           pmm_bitmap, (unsigned long long)pmm_bitmap_bytes);
 
     /* Start with every page marked as in-use (reserved). */
     memset(pmm_bitmap, 0xFF, (size_t)pmm_bitmap_bytes);
 
-    logk(KERN_DEBUG "PMM: bitmap initialised, marking usable pages...\n");
 
     /* Mark usable pages free. */
     if (memmap_request.response) {
@@ -236,10 +225,10 @@ void pmm_init(void) {
         ri++;
     }
 
-    logk(KERN_INFO "PMM: %llu pages total, %llu free (%llu MiB usable)\n",
-           (unsigned long long)pmm_total_pages,
-           (unsigned long long)pmm_free_pages,
-           (unsigned long long)(pmm_free_pages * PMM_PAGE_SIZE / (1024 * 1024)));
+    logk(KERN_INFO "PMM: %llu pages total, %llu free (%llu MiB)\n",
+         (unsigned long long)pmm_total_pages,
+         (unsigned long long)pmm_free_pages,
+         (unsigned long long)(pmm_free_pages * PMM_PAGE_SIZE / (1024 * 1024)));
 }
 
 uint64_t pmm_alloc(void) {

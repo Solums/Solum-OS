@@ -45,8 +45,8 @@
 
 /* -------- Limits -------- */
 
-#define VFS_MAX_FDS        64     /* per-process file descriptors         */
-#define VFS_MAX_MOUNTS     8      /* simultaneous mounts                  */
+#define VFS_MAX_FDS        256     /* per-process file descriptors         */
+#define VFS_MAX_MOUNTS     32      /* simultaneous mounts                  */
 #define VFS_MAX_PATH     1024     /* absolute path buffer                 */
 #define VFS_NAME_MAX      255     /* single path component length         */
 #define VFS_MAX_OPEN_PER_VFS 64   /* per-mount open-file table size       */

@@ -1,0 +1,33 @@
+# hello.solum -- a demo SolumScript program.
+# Run with: script /System/Tool/hello.solum
+
+echo Hello from SolumScript!
+let name = root
+echo Welcome, $name
+
+# Conditional.
+let answer = 42
+if eq $answer 42
+    echo The answer is correct.
+end
+
+if ne $answer 13
+    echo The answer is not 13.
+end
+
+# Iterate over fruits (for loops work without arithmetic).
+for fruit in apple banana cherry
+    echo Fruit: $fruit
+end
+
+# Loop until break (while with always-true condition).
+while eq 1 1
+    echo This prints once, then breaks.
+    break
+end
+
+# Run an external command.
+exec uname -a
+exec pwd
+
+echo Done.

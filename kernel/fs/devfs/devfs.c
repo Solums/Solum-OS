@@ -148,17 +148,11 @@ static ssize_t devzero_write(const void *buf, size_t count) {
     return (ssize_t)count;
 }
 
-/* /dev/tty proxies to the kernel TTY. On x86_64, reads pull from
- * the PS/2 keyboard driver. */
+/* /dev/tty proxies to the kernel TTY. Reads pull from the unified
+ * input ring (keyboard + serial). */
 static ssize_t devtty_read(void *buf, size_t count) {
-#ifdef __x86_64__
-    extern size_t keyboard_read(char *buf, size_t count);
     if (count == 0) return 0;
-    return (ssize_t)keyboard_read((char *)buf, count);
-#else
-    (void)buf; (void)count;
-    return 0;
-#endif
+    return (ssize_t)tty_input_read((char *)buf, count);
 }
 static ssize_t devtty_write(const void *buf, size_t count) {
     return (ssize_t)tty_write((const char *)buf, count);
@@ -168,31 +162,12 @@ static int devtty_ioctl(uint32_t cmd, void *arg) {
     return 0;
 }
 
-/* /dev/ttyS0 — first serial port. */
+/* /dev/ttyS0 — first serial port. Since the serial IRQ handler now
+ * feeds the unified TTY input ring, reads from ttyS0 also pull from
+ * that ring (same as /dev/tty). */
 static ssize_t devttyS0_read(void *buf, size_t count) {
     if (count == 0) return 0;
-    char *p = (char *)buf;
-    size_t n = 0;
-    while (n < count) {
-        /* Poll the serial port for incoming data. */
-#ifdef __x86_64__
-        /* Check if data is available: LSR bit 0 (Data Ready). */
-        extern uint8_t inb(uint16_t port);
-        uint8_t lsr = inb(SERIAL_COM1 + 5);
-        if (!(lsr & 0x01)) break;  /* no data */
-        p[n] = inb(SERIAL_COM1);
-#else
-        /* On non-x86, use the DTB-probed UART. */
-        extern serial_port_t serial_default_port(void);
-        serial_port_t port = serial_default_port();
-        if (port == SERIAL_PORT_NONE) break;
-        /* Read from UART data register. */
-        /* TODO: proper UART RX on aarch64/riscv64 */
-        break;
-#endif
-        n++;
-    }
-    return (ssize_t)n;
+    return (ssize_t)tty_input_read((char *)buf, count);
 }
 static ssize_t devttyS0_write(const void *buf, size_t count) {
 #ifdef __x86_64__

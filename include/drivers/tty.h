@@ -25,7 +25,7 @@
 #include <stddef.h>
 
 /* Ring buffer is sized as a power of two for fast modulo. */
-#define TTY_BUFFER_SIZE 4096
+#define TTY_BUFFER_SIZE 65536
 
 /* Number of simultaneously-tracked serial ports (per the cmdline
  * parsing logic in tty.c). */
@@ -72,5 +72,24 @@ size_t tty_buffer_usage(void);
  * ports the bytes pass through unchanged. */
 void tty_set_color(tty_color_t color);
 void tty_reset_color(void);
+
+/* -------- input API -------- */
+
+/* Push a character into the unified input ring (called from keyboard
+ * and serial IRQ handlers). */
+void tty_input_push(char c);
+
+/* Read up to count characters from the input ring. Blocks (with
+ * yield) until at least one character is available. */
+size_t tty_input_read(char *buf, size_t count);
+
+/* Non-blocking: check if input data is available. */
+bool tty_input_has_data(void);
+
+/* Set the foreground task PID. ^C (0x03) is delivered as SIGINT to
+ * this task instead of being queued as a raw byte. Set to 0 to
+ * disable (input goes to whoever reads). */
+void tty_set_foreground(uint64_t pid);
+uint64_t tty_get_foreground(void);
 
 #endif

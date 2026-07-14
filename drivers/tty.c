@@ -31,6 +31,9 @@
  *   - A small set of ANSI helpers (tty_set_color / tty_reset_color)
  *     let printk consumers emit coloured output without knowing the
  *     escape sequences.
+ *   - Input: a separate ring buffer (`tty_input_ring`) is fed by both
+ *     the PS/2 keyboard driver and the serial port's IRQ handler.
+ *     /dev/tty reads pull from this unified input ring.
  *
  * The console= kernel cmdline chooses which sinks are active. If no
  * console= is given, the kernel falls back to:
@@ -46,6 +49,7 @@
 #include "drivers/port/serial.h"
 #include "kernel/msg/logk.h"
 #include "kernel/msg/printk.h"
+#include "kernel/proc/proc.h"
 #include "libc/string.h"
 #include "arch.h"
 #include "atomic.h"
@@ -57,6 +61,10 @@
 
 /* Must be a power of two. */
 #define TTY_RING_MASK (TTY_BUFFER_SIZE - 1)
+
+/* Input ring buffer (power of two). Fed by keyboard + serial IRQs. */
+#define TTY_INPUT_SIZE 65536
+#define TTY_INPUT_MASK (TTY_INPUT_SIZE - 1)
 
 static volatile int tty_lock = 0;
 static bool out_screen = false;
@@ -70,7 +78,7 @@ static serial_port_t serial_ports[MAX_SERIAL_DEVS] = {
 #endif
 };
 
-/* Power-of-two ring buffer. */
+/* Power-of-two ring buffer for output. */
 static struct {
     char  data[TTY_BUFFER_SIZE];
     size_t head;
@@ -78,6 +86,15 @@ static struct {
     bool  flush_on_newline;
     bool  buffer_full;
 } tty_ring = { .head = 0, .tail = 0, .flush_on_newline = true, .buffer_full = false };
+
+/* Power-of-two ring buffer for input (keyboard + serial). */
+static struct {
+    char    data[TTY_INPUT_SIZE];
+    size_t  head;
+    size_t  tail;
+    volatile bool full;
+    volatile int  lock;
+} tty_input_ring = { .head = 0, .tail = 0, .full = false, .lock = 0 };
 
 /* -------- lock helpers -------- */
 
@@ -91,6 +108,16 @@ static inline void tty_lock_release(void) {
     atomic_store_release_int(&tty_lock, 0);
 }
 
+static inline void input_lock_acquire(void) {
+    while (atomic_exchange_int(&tty_input_ring.lock, 1)) {
+        pause();
+    }
+}
+
+static inline void input_lock_release(void) {
+    atomic_store_release_int(&tty_input_ring.lock, 0);
+}
+
 /* Forward decl: tty_buffer_putc() calls tty_flush_buffer() when the
  * ring fills or a newline is seen. */
 static void tty_flush_buffer(void);
@@ -98,8 +125,55 @@ static void tty_flush_buffer(void);
 /* -------- screen sink (x86_64 framebuffer) -------- */
 
 #ifdef __x86_64__
-/* Minimal ANSI escape parser state for the framebuffer. */
-static int ansi_state = 0;  /* 0=normal, 1=ESC, 2=CSI */
+/* ANSI escape parser state for the framebuffer.
+ *
+ * State 0: normal text.
+ * State 1: received ESC (0x1B), expecting '[' or other.
+ * State 2: CSI — collecting parameter bytes until a final byte.
+ *          Parameters are stored as semicolon-separated integers.
+ */
+static int ansi_state = 0;
+static int ansi_params[16];     /* parsed SGR parameters */
+static int ansi_param_count = 0;
+static int ansi_current_param = 0;
+static bool ansi_has_param = false;
+
+/* Map an ANSI SGR colour code (30-37, 90-97) to an RGB value. */
+static uint32_t ansi_color_to_rgb(int code) {
+    switch (code) {
+        case 30: case 90: return VIDEO_ANSI_BLACK;
+        case 31: case 91: return VIDEO_ANSI_RED;
+        case 32: case 92: return VIDEO_ANSI_GREEN;
+        case 33: case 93: return VIDEO_ANSI_YELLOW;
+        case 34: case 94: return VIDEO_ANSI_BLUE;
+        case 35: case 95: return VIDEO_ANSI_MAGENTA;
+        case 36: case 96: return VIDEO_ANSI_CYAN;
+        case 37: case 97: return VIDEO_ANSI_WHITE;
+        default:          return VIDEO_WHITE;
+    }
+}
+
+/* Process a completed SGR (Select Graphic Rendition) sequence. */
+static void ansi_process_sgr(void) {
+    if (ansi_param_count == 0) {
+        /* \x1b[m == \x1b[0m == reset. */
+        screen_reset_fg_color();
+        return;
+    }
+    for (int i = 0; i < ansi_param_count; i++) {
+        int p = ansi_params[i];
+        if (p == 0) {
+            screen_reset_fg_color();
+        } else if (p == 39) {
+            screen_reset_fg_color();
+        } else if (p >= 30 && p <= 37) {
+            screen_set_fg_color(ansi_color_to_rgb(p));
+        } else if (p >= 90 && p <= 97) {
+            screen_set_fg_color(ansi_color_to_rgb(p));
+        }
+        /* Other codes (bold, underline, background, etc.) are ignored. */
+    }
+}
 
 static void tty_output_char_screen(char c) {
     /* Handle ANSI escape sequences (ESC [ ... final byte). */
@@ -108,70 +182,71 @@ static void tty_output_char_screen(char c) {
         return;
     }
     if (ansi_state == 1) {
-        if (c == '[') { ansi_state = 2; return; }
-        /* Non-CSL escape — ignore. */
+        if (c == '[') { ansi_state = 2; ansi_param_count = 0; ansi_current_param = 0; ansi_has_param = false; return; }
+        if (c == 'O') { ansi_state = 2; ansi_param_count = 0; ansi_current_param = 0; ansi_has_param = false; return; }
         ansi_state = 0;
         return;
     }
     if (ansi_state == 2) {
         /* CSI: collect parameters until a final byte (0x40..0x7E). */
+        if (c >= '0' && c <= '9') {
+            ansi_current_param = ansi_current_param * 10 + (c - '0');
+            ansi_has_param = true;
+            return;
+        }
+        if (c == ';') {
+            if (ansi_param_count < 16) {
+                ansi_params[ansi_param_count++] = ansi_has_param ? ansi_current_param : 0;
+            }
+            ansi_current_param = 0;
+            ansi_has_param = false;
+            return;
+        }
         if (c >= 0x40 && c <= 0x7E) {
-            if (c == 'J') {
-                /* [2J = clear screen, [J = clear to end */
-                screen_clear(VIDEO_BLACK);
-                cursor_x = SCREEN_MARGIN;
-                cursor_y = SCREEN_MARGIN;
-            } else if (c == 'H') {
-                /* [H = cursor home */
-                cursor_x = SCREEN_MARGIN;
-                cursor_y = SCREEN_MARGIN;
+            /* Final byte. */
+            if (ansi_has_param || ansi_param_count > 0) {
+                if (ansi_param_count < 16) {
+                    ansi_params[ansi_param_count++] = ansi_current_param;
+                }
+            }
+            int param0 = (ansi_param_count > 0 && ansi_params[0] > 0) ? ansi_params[0] : 1;
+            int param1 = (ansi_param_count > 1 && ansi_params[1] > 0) ? ansi_params[1] : 1;
+
+            if (c == 'm') {
+                ansi_process_sgr();
+            } else if (c == 'J') {
+                if (ansi_param_count > 0 && ansi_params[0] == 2) {
+                    screen_clear(VIDEO_BLACK);
+                }
+            } else if (c == 'H' || c == 'f') {
+                /* [<row>;<col>H -- 1-based. Note: ANSI uses row;col. */
+                screen_cursor_position(param1, param0);
             } else if (c == 'K') {
-                /* [K = clear to end of line — not fully implemented */
+                screen_clear_eol_at_cursor();
+            } else if (c == 'A' || c == 'B' || c == 'C' || c == 'D') {
+                screen_cursor_move(c, param0);
             }
             ansi_state = 0;
+            ansi_param_count = 0;
+            ansi_current_param = 0;
+            ansi_has_param = false;
         }
-        /* Parameter bytes (0x30..0x3F) and intermediate bytes (0x20..0x2F)
-         * are consumed silently. */
         return;
     }
 
-    if (c == '\n') {
-        cursor_x = SCREEN_MARGIN;
-        print_newline();
-        return;
-    }
-    if (c == '\r') {
-        cursor_x = SCREEN_MARGIN;
-        return;
-    }
-    if (c == '\b') {
-        if (cursor_x > SCREEN_MARGIN) {
-            cursor_x -= CHAR_W;
-            screen_putc(' ', cursor_x, cursor_y, VIDEO_WHITE);
-        }
-        return;
-    }
-    if (c == '\t') {
-        cursor_x += CHAR_W * 4;
-        if (cursor_x > screen_width - SCREEN_MARGIN - CHAR_W) {
-            cursor_x = SCREEN_MARGIN;
-            print_newline();
-        }
+    /* Control characters. */
+    if (c == '\n' || c == '\r' || c == '\b' || c == '\t' || c == 0x0C) {
+        screen_handle_control(c);
         return;
     }
     if (c < 32 || c >= 127) {
         return;  /* silently drop other control chars */
     }
-    screen_putc(c, cursor_x, cursor_y, VIDEO_WHITE);
-    cursor_x += CHAR_W;
-    if (cursor_x > screen_width - SCREEN_MARGIN - CHAR_W) {
-        cursor_x = SCREEN_MARGIN;
-        print_newline();
-    }
+    screen_putchar(c);
 }
 #endif
 
-/* -------- ring buffer -------- */
+/* -------- ring buffer (output) -------- */
 
 static inline size_t ring_used(void) {
     if (tty_ring.buffer_full) return TTY_BUFFER_SIZE;
@@ -233,6 +308,90 @@ static void tty_flush_buffer(void) {
 #ifdef __x86_64__
     if (out_screen) screen_draw_cursor();
 #endif
+}
+
+/* -------- input ring buffer -------- */
+
+/* Wait queue for tasks blocked in tty_input_read. Multiple tasks can
+ * wait simultaneously; tty_input_push wakes all of them. */
+static struct waitq tty_input_wq = WAITQ_INIT;
+
+/* Foreground task: the task that currently "owns" the terminal.
+ * When a child is exec'd, the shell sets this to the child's PID so
+ * that ^C (0x03) is delivered as SIGINT to the child, not passed
+ * through as a raw byte. When no child is running, this is 0, meaning
+ * the input goes to whoever reads (usually the shell). */
+static uint64_t fg_pid = 0;
+
+/* Set/get the foreground task PID. Called by sys_exec (set) and
+ * task_exit (clear). */
+void tty_set_foreground(uint64_t pid) { fg_pid = pid; }
+uint64_t tty_get_foreground(void) { return fg_pid; }
+
+/* Push a character into the unified input ring. Called from keyboard
+ * and serial IRQ handlers. Wakes any task blocked in tty_input_read.
+ *
+ * Special handling: if ^C (0x03) arrives and a foreground task is
+ * set, deliver SIGINT to that task instead of queuing the byte. This
+ * lets the user interrupt a running child program (e.g. `cat` or
+ * `tcc`) with ^C, even though the parent shell is blocked in
+ * task_exec and not reading input. */
+void tty_input_push(char c) {
+    /* ^C → SIGINT to foreground task. */
+    if (c == 0x03 && fg_pid != 0) {
+        extern int task_kill(uint64_t pid, int sig);
+        task_kill(fg_pid, SIGINT);
+        return;  /* don't queue the ^C byte */
+    }
+
+    input_lock_acquire();
+    if (!tty_input_ring.full) {
+        tty_input_ring.data[tty_input_ring.head] = c;
+        tty_input_ring.head = (tty_input_ring.head + 1) & TTY_INPUT_MASK;
+        if (tty_input_ring.head == tty_input_ring.tail) tty_input_ring.full = true;
+    }
+    input_lock_release();
+
+    /* Wake any tasks blocked in tty_input_read. */
+    waitq_wake_all(&tty_input_wq);
+}
+
+/* Read up to `count` characters from the input ring. Blocks the current
+ * task on the tty input wait queue until data is available. After each
+ * wake-up, checks for pending signals (so SIGINT from ^C can terminate
+ * a blocked reader). */
+size_t tty_input_read(char *buf, size_t count) {
+    size_t n = 0;
+    while (n < count) {
+        /* If no data is available, block on the wait queue. */
+        if (tty_input_ring.head == tty_input_ring.tail && !tty_input_ring.full) {
+            waitq_wait(&tty_input_wq);
+            /* After waking, check for pending signals. If SIGINT (or
+             * any fatal signal) is pending, task_check_signals will
+             * call task_exit and never return. */
+            task_check_signals();
+            continue;
+        }
+
+        /* Data is available — pop one character. */
+        input_lock_acquire();
+        if (tty_input_ring.head == tty_input_ring.tail && !tty_input_ring.full) {
+            input_lock_release();
+            continue;  /* spurious wake, retry */
+        }
+        buf[n] = tty_input_ring.data[tty_input_ring.tail];
+        tty_input_ring.tail = (tty_input_ring.tail + 1) & TTY_INPUT_MASK;
+        tty_input_ring.full = false;
+        input_lock_release();
+        n++;
+        if (count == 1) break;
+    }
+    return n;
+}
+
+/* Non-blocking: check if input data is available. */
+bool tty_input_has_data(void) {
+    return tty_input_ring.full || (tty_input_ring.head != tty_input_ring.tail);
 }
 
 /* -------- cmdline parsing -------- */

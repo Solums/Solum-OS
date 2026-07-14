@@ -192,8 +192,23 @@ struct vnode *vfs_resolve(const char *path) {
 void vfs_release(struct vnode *v) {
     if (!v) return;
     if (v->refcount > 0) v->refcount--;
-    /* Real implementation would free at refcount == 0; we leak for
-     * simplicity because kernel vnodes tend to be long-lived. */
+    if (v->refcount == 0) {
+        /* Dispatch to the filesystem's release op so it can free
+         * fs-private data (e.g. pipe_inode buffers). Then free the
+         * vnode itself. We must NOT free vnodes that are still linked
+         * into a directory tree (have a parent or children) — those
+         * are owned by the fs and will be freed when the fs is
+         * unmounted. */
+        if (v->ops && v->ops->release) {
+            v->ops->release(v);
+        }
+        /* Only free vnodes that are not part of a directory tree.
+         * Dynamic vnodes (pipes, procfs per-PID dirs) have no parent
+         * and no children, so they're safe to free. */
+        if (v->parent == NULL && v->first_child == NULL) {
+            kfree(v);
+        }
+    }
 }
 
 /* Walk `rel` (e.g. "etc/motd") from `root`, calling lookup() at each
@@ -466,7 +481,6 @@ void vfs_init(void) {
     vfs_mkdir("/System/Config", 0755);
     vfs_mkdir("/System/Device", 0755);
     vfs_mkdir("/System/Process", 0755);
-    vfs_mkdir("/System/Runtime", 0755);
     vfs_mkdir("/System/Tool", 0755);
     vfs_mkdir("/System/Log", 0755);
 
@@ -474,7 +488,7 @@ void vfs_init(void) {
     {
         int hfd = vfs_open("/System/Config/HostName", O_WRONLY | O_CREAT, 0644);
         if (hfd >= 0) {
-            vfs_write(hfd, "solum\n", 6);
+            vfs_write(hfd, "SolumOS\n", 8);
             vfs_close(hfd);
         }
     }
