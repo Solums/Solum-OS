@@ -8,43 +8,7 @@
 
 Solum OS is an x86_64 aarch64 longarch64 RISCV64 operating system project based on Limine. The x86_64 target is now at **1.0-beta.1** parity with classic Unix / early Linux, featuring preemptive multitasking, fork/exec/wait, pipes, signals, a full syscall surface, and a built-in scripting language (SolumScript).
 
-## What's New in 1.0-beta.1
-
-### Kernel
-- **`fork()`** — full address-space deep-copy (page-table walk + per-page duplication), fd-table inheritance, parent/child linkage. Child resumes at the same user RIP with RAX=0 via a dedicated `arch_fork_child_return` IRET trampoline.
-- **`wait()` / `waitpid()`** — zombie reaping with `WNOHANG` support; children reparented on parent exit.
-- **`brk()` / `sbrk()`** — user-space heap with on-demand page mapping. ELF loader now records the brk base above the highest PT_LOAD segment.
-- **Preemptive scheduling** — timer IRQ (PIT at 100 Hz) now unmasked; `scheduler_tick()` calls `schedule()` every 4 ticks (25 Hz preemption). Safe because `SYSCALL` clears IF.
-- **`pipe()`** — new `pipefs` with a 4 KiB ring buffer, blocking reads/writes via `task_yield()`, automatic cleanup when both ends close.
-- **Signals** — `kill()`, `signal()`, `alarm()` (stub). Default actions for SIGINT/SIGTERM/SIGKILL/SIGSEGV/etc. terminate; SIGCHLD/SIGALRM ignored by default. User handlers can be installed (delivery trampoline TODO).
-- **Filesystem** — `stat()`/`fstat()`, `unlink()`, `chmod()`, `dup()`, `readdir()` improvements.
-- **System info** — `uname()`, `time()`, `gettimeofday()`, `hostname()` get/set, `getuid/setuid/getgid/setgid` (stubs).
-- **Environment variables** — per-task env store via `env_get()`/`env_set()` syscalls.
-- **`reboot()`** — triple-fault reset.
-- **procfs enhancements** — `/System/Process/self` symlink, `PPid:` field in status files.
-
-### Syscall surface (46 total, up from 14)
-```
-write read exit getpid yield open close lseek
-fork wait brk mmap munmap flush exec getcwd chdir
-readdir mkdir dup2 unlink stat fstat uname time
-gettimeofday pipe dup getuid setuid getgid setgid kill
-signal alarm waitpid chmod hostname env_get env_set
-reboot getppid sbrk
-```
-
-### User-space (26 programs, up from 6)
-New: `pwd rm rmdir cp mv mkdir date uname ps kill sleep free env wc hostname whoami yes head soluminfo tree`
-
-### Shell
-- **Pipelines**: `cmd1 | cmd2 | cmd3` (temp-file backed until fork+exec lands)
-- **Redirections**: `>`, `>>`, `<`
-- **Multi-command**: `cmd1 ; cmd2`
-- **Env var expansion**: `$NAME` in command lines
-- **Colored prompt**: `root@solum:/path % `
-- **Built-ins**: `cd pwd export help script exit`
-
-### SolumScript (unique feature)
+### SolumScript
 A tiny line-oriented scripting language built into the shell. Run with `script FILE.solum`:
 ```
 # comment
@@ -64,10 +28,10 @@ break / continue
 ```
 See `/System/Tool/hello.solum` for a demo.
 
-### soluminfo (unique feature)
+### soluminfo
 A neofetch-style system information banner. Reads `/System/Process/self/status`, `meminfo`, `uptime`, and `uname` to print an ASCII logo alongside an OS/Kernel/Host/Shell/Memory table with ANSI colors.
 
-### tree (unique feature)
+### tree
 Visualises the process tree by scanning `/System/Process/*/status` and following parent links.
 
 ## Build Instructions
@@ -90,14 +54,8 @@ make iso ARCH=aarch64      # Build ISO (aarch64)
 make run_b                 # Build and boot QEMU using BIOS (only x86_64)
 make run                   # Build and boot QEMU using UEFI
 make clean                 # Clean build files
+make initramfs             # Build initramfs 
 ```
-
-### Rebuilding the initramfs
-```bash
-cd initramfs
-./build.sh                 # Rebuilds all user programs + cpio
-```
-
 ## Contributing
 Welcome to submit Issues and Pull Requests to help improve Solum OS!
 

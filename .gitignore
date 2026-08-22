@@ -1,9 +1,10 @@
 .vscode/
-*.elf
-*.o
 assets/Limine/
 build/
-count
-.clocignore
+*.elf
+*.o
 *.log
 *.iso
+*.so
+*.a
+tcc
