@@ -17,25 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * aarch64 exception vector table.
- *
- * The ARMv8 architecture requires a 2KB-aligned table of 16 vector
- * entries, each 128 bytes long, organised as:
- *
- *   [ 0] Current EL with SP0:  Sync / IRQ / FIQ / SError
- *   [ 4] Current EL with SPx:  Sync / IRQ / FIQ / SError
- *   [ 8] Lower EL using AArch64: Sync / IRQ / FIQ / SError
- *   [12] Lower EL using AArch32: Sync / IRQ / FIQ / SError
- *
- * We only use SPx (kernel runs on SP1). The other slots still need to
- * point somewhere safe in case of an unexpected exception. Each stub
- * pushes the vector-class index and jumps to the common trampoline.
- *
- * The vector table is built with macros so we get exactly 128 bytes
- * per slot.
- */
-
 .text
 .align  11
 

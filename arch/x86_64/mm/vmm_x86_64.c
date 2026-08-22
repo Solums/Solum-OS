@@ -17,22 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * x86_64 VMM backend.
- *
- * We re-use the page tables Limine set up at boot: the kernel already
- * runs in the higher half (virtual base 0xffffffff80000000) with the
- * first 4 GiB identity-mapped. We keep that mapping and provide
- * vmm_map()/vmm_unmap() that operate on the current PML4 (read via
- * CR3).
- *
- * CRITICAL FIX: Page-table entries contain PHYSICAL addresses. We must
- * convert them to virtual via phys_to_virt() before dereferencing.
- * Previously the code used the physical address directly as a pointer,
- * which worked only because Limine identity-maps the first 4 GiB — but
- * that's not guaranteed and breaks on systems with > 4 GiB RAM.
- */
-
 #include <stdint.h>
 #include "mm/vmm_arch.h"
 #include "kernel/mm/vmm.h"

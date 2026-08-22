@@ -17,28 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Syscall numbers and dispatch.
- *
- * The syscall ABI on x86_64:
- *   syscall number in rax
- *   args 1-6 in rdi, rsi, rdx, r10, r8, r9
- *   return value in rax
- *
- * On aarch64:
- *   syscall number in x8
- *   args 1-6 in x0-x5
- *   return value in x0
- *
- * On riscv64:
- *   syscall number in a7
- *   args 1-6 in a0-a5
- *   return value in a0
- *
- * All three architectures route into the same C dispatcher
- * (syscall_dispatch), which takes the number and a saved-frame pointer.
- */
-
 #ifndef SYSCALL_H
 #define SYSCALL_H
 
@@ -91,6 +69,7 @@
 #define SYS_REBOOT    44
 #define SYS_GETPPID   45
 #define SYS_SBRK      46   /* legacy sbrk(increment) — wraps brk */
+#define SYS_MAP_AT   47   /* map pages at a specific user VA */
 
 /* Total number of syscalls. */
 #define SYS_MAX      64

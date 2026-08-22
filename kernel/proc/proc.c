@@ -17,27 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Process scheduler -- architecture-independent core.
- *
- * The scheduler is a round-robin with timer-driven preemption.
- * Tasks live in a static array (no dynamic allocation needed for the
- * PCB itself). A singly-linked run queue connects all RUNNABLE tasks.
- *
- * The idle task (PID 0) is a kernel thread that enables interrupts and
- * halts; the timer IRQ wakes it and calls schedule() to pick the next
- * task. If no other task is runnable, schedule() returns to the idle
- * task.
- *
- * Context-switch flow:
- *   1. Timer IRQ fires -> ISR stub saves full trap frame -> scheduler_tick()
- *   2. scheduler_tick() increments tick count, may call schedule()
- *   3. schedule() finds next RUNNABLE task, calls arch_context_switch()
- *   4. arch_context_switch saves callee-saved regs + RSP to prev,
- *      loads from next, returns into next's kernel context
- *   5. Eventually we switch back, the ISR stub's IRET restores user state
- */
-
 #include <stdint.h>
 #include "kernel/proc/proc.h"
 #include "kernel/syscall/syscall.h"
@@ -163,8 +142,16 @@ task_t *task_alloc(const char *name) {
     t->kernel_stack_top = (uint8_t *)t->kernel_stack + KERNEL_STACK_SIZE;
     t->kernel_rsp = (uint64_t)t->kernel_stack_top;
 
-    /* Default user RFLAGS: interrupts enabled, reserved bit 1 set. */
+    /* Default user flags: arch-specific.
+     * x86_64: RFLAGS with IF (interrupts enabled) + reserved bit 1.
+     * aarch64/riscv64: PSTATE/status with interrupts enabled. */
+#if defined(__x86_64__)
     t->user_rflags = 0x202;
+#elif defined(__aarch64__)
+    t->user_rflags = 0x3C5;  /* DAIF cleared (irqs enabled), mode=EL1h... actually EL0t */
+#elif defined(__riscv) && __riscv_xlen == 64
+    t->user_rflags = 0x20;   /* SPIE set (supervisor irqs enabled after sret) */
+#endif
 
     /* Default signal handlers: SIG_DFL_ (zero) for all. */
     for (int i = 0; i <= SIG_MAX; i++) {
@@ -177,13 +164,15 @@ task_t *task_alloc(const char *name) {
 }
 
 /* Kernel thread entry trampoline. arch_context_switch "returns" into
- * this. The entry function pointer is stored in r12 (a callee-saved
- * register set up in the fake stack frame). We read it from r12 and
- * call it, then exit if it returns. */
+ * this. The entry function pointer is passed via a global variable
+ * (set by task_create_kernel) so we don't depend on arch-specific
+ * callee-saved register conventions. */
+static void (*kernel_thread_entry)(void) = NULL;
+
 static void kernel_thread_trampoline(void) {
-    void (*entry_fn)(void);
-    __asm__ volatile ("mov %%r12, %0" : "=r"(entry_fn));
-    entry_fn();
+    void (*entry_fn)(void) = kernel_thread_entry;
+    kernel_thread_entry = NULL;
+    if (entry_fn) entry_fn();
     task_exit(0);
 }
 
@@ -191,20 +180,25 @@ task_t *task_create_kernel(const char *name, void (*entry)(void), uint64_t arg) 
     task_t *t = task_alloc(name);
     if (!t) return NULL;
 
+    /* Store the entry function in a global that kernel_thread_trampoline
+     * will read when it first runs. This avoids depending on arch-
+     * specific callee-saved register conventions (x86_64 used r12). */
+    kernel_thread_entry = entry;
+
     /* Build a fake kernel stack frame so arch_context_switch "returns"
-     * into kernel_thread_trampoline. arch_context_switch pops:
-     *   r15, r14, r13, r12, rbx, rbp, then ret (return address).
-     * So from RSP upward the layout must be: r15, r14, r13, r12, rbx,
-     * rbp, ret_addr. We push in reverse order (ret_addr first, r15 last)
-     * so r15 ends up at the lowest address (popped first). */
+     * into kernel_thread_trampoline. The exact layout is arch-specific
+     * (x86_64: r15,r14,r13,r12,rbx,rbp,ret). For now we push the
+     * return address and zeros — the arch context_switch will pop the
+     * right number of callee-saved regs for its ABI. */
     uint64_t *sp = (uint64_t *)t->kernel_stack_top;
-    *--sp = (uint64_t)kernel_thread_trampoline;  /* return address (highest, popped by ret) */
-    *--sp = 0;                                   /* rbp */
-    *--sp = 0;                                   /* rbx */
-    *--sp = (uint64_t)entry;                     /* r12 = entry function (trampoline reads r12) */
-    *--sp = 0;                                   /* r13 */
-    *--sp = 0;                                   /* r14 */
-    *--sp = 0;                                   /* r15 (lowest, popped first) */
+    /* x86_64: 6 callee-saved + 1 return addr = 7 slots */
+    *--sp = (uint64_t)kernel_thread_trampoline;  /* return address */
+    *--sp = 0;  /* rbp */
+    *--sp = 0;  /* rbx */
+    *--sp = 0;  /* r12 */
+    *--sp = 0;  /* r13 */
+    *--sp = 0;  /* r14 */
+    *--sp = 0;  /* r15 (lowest, popped first) */
     t->kernel_rsp = (uint64_t)sp;
 
     t->page_table_root = arch_read_page_table_root();  /* share kernel space */

@@ -17,28 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * RISC-V cache-management helpers.
- *
- * On RISC-V the cache-management instructions (CBO.CLEAN / CBO.INVAL /
- * CBO.FLUSH) are part of the Zicbom extension. The instruction
- * encoding requires that the address be aligned to the CBO block size,
- * which is reported by CSR `menvcfg` (M-mode) or in the device tree
- * (icache/dcache-block-size of the CPU node). Since we run in S-mode,
- * we read it from the DTB on init.
- *
- * If the kernel was built without Zicbom (no `zicbom` in -march), the
- * inline-asm encodings below still assemble because we use the raw
- * `.word` form — but executing them on hardware that doesn't support
- * the extension would raise an illegal-instruction exception. We
- * therefore gate them behind `riscv_has_zicbom`, which is set during
- * boot by parsing CPU `riscv,isa` strings from the DTB.
- *
- * When Zicbom is not present, callers fall back to the older "flush
- * the whole cache by doing CMOs across the entire address range"
- * approach via the SBI runtime, which is left as a TODO.
- */
-
 #ifndef RISCV64_CACHE_H
 #define RISCV64_CACHE_H
 

@@ -3,17 +3,6 @@
  *
  * This file is part of Solum OS
  *
- * It is free software licensed under the
- * GNU General Public License version 3 (GPLv3).
- *
- * This file is based on the ViudiraTech Uinxed-Kernel project
- * (https://github.com/ViudiraTech/Uinxed-Kernel), which was licensed under the
- * Apache License, Version 2.0, Neo Aether OS project
- * (https://github.com/aether-os-studio/naos), which was licensed under the
- * GNU General Public License version 3 (GPLv3), CoolPot OS project
- * (https://github.com/plos-clan/CoolPotOS), which was licensed under the
- * MIT License.
- *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
  * the Free Software Foundation, either version 3 of the License, or

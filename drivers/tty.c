@@ -17,30 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * TTY subsystem.
- *
- * Design:
- *   - One ring buffer per console (we only have one console, but the
- *     ring is sized as a power of two so (head/tail) mod uses & instead
- *     of %, which compiles to a single AND instruction).
- *   - Outputs are dispatched to a list of "sinks": the framebuffer
- *     (x86_64 only) and any number of serial ports.
- *   - All output is serialised through one spinlock so concurrent
- *     printk() calls from interrupt handlers don't corrupt the ring.
- *   - A small set of ANSI helpers (tty_set_color / tty_reset_color)
- *     let printk consumers emit coloured output without knowing the
- *     escape sequences.
- *   - Input: a separate ring buffer (`tty_input_ring`) is fed by both
- *     the PS/2 keyboard driver and the serial port's IRQ handler.
- *     /dev/tty reads pull from this unified input ring.
- *
- * The console= kernel cmdline chooses which sinks are active. If no
- * console= is given, the kernel falls back to:
- *     x86_64:        tty0 + ttyS0
- *     aarch64/rv64:  the DT-probed UART
- */
-
 #include "solum.h"
 #include "boot/li_req.h"
 #ifdef __x86_64__

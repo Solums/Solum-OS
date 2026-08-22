@@ -17,34 +17,18 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * x86_64 backend of the interrupt subsystem.
- *
- * Wires GDT -> IDT -> PIC together. The asm trampolines in isr_stub.as
- * push the saved register set and the vector number, then call
- * isr_handler_c(). This function extracts the vector and error code
- * and forwards them to the architecture-independent dispatcher
- * interrupt_dispatch().
- *
- * IRQ numbers exposed to drivers are the IDT vectors themselves (32..47
- * for legacy PIC IRQs after remap), so eoi() converts back to a PIC
- * IRQ line for the 8259 end-of-interrupt.
- */
-
 #include <stdint.h>
 #include "interrupt/idt.h"
+#include "interrupt/apic.h"
 #include "drivers/port/port.h"
 #include "kernel/interrupt/interrupt.h"
 #include "kernel/msg/printk.h"
 #include "kernel/msg/logk.h"
 
-/* Defined in asm_helpers.as */
 extern void io_wait(void);
 
 void isr_handler_c(struct interrupt_frame *frame) {
-    /* For CPU exceptions, dump full context before dispatching. */
     if (frame->int_no < 32) {
-        /* Read CR2 (page-fault linear address) inline. */
         uint64_t cr2;
         __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
         logk(KERN_EMERG "EXCEPTION: vec=%llu err=%lX CR2=%lX\n",
@@ -60,53 +44,60 @@ void isr_handler_c(struct interrupt_frame *frame) {
              frame->r9, frame->r10, frame->r11, frame->r12);
         logk(KERN_EMERG "  R13=%lX R14=%lX R15=%lX\n",
              frame->r13, frame->r14, frame->r15);
-        /* Print syscall debug info. */
-        extern volatile uint64_t debug_frame_addr;
-        extern volatile uint64_t debug_saved_r9;
-        logk(KERN_EMERG "  [last syscall frame=%lX saved_r9=%lX]\n",
-             debug_frame_addr, debug_saved_r9);
     }
     interrupt_dispatch((uint32_t)frame->int_no, frame->error_code);
 }
 
-void interrupt_init(void) {
-    /* Bring up the GDT first so the TSS/IST is in place before any
-     * exception can land. */
-    gdt_init();
+/* IMCR (Interrupt Mode Configuration Register) at port 0x22/0x23.
+ * Writing 0x70 to index 0x22 and 0x01 to data 0x23 disconnects the
+ * 8259 PIC from the CPU's INTR line and routes all interrupts through
+ * the LAPIC/IOAPIC instead. This is the proper way to switch from
+ * PIC mode to APIC mode on modern x86 systems (including QEMU). */
+static void pic_disconnect(void) {
+    /* Mask all PIC interrupts first. */
+    outb(0x21, 0xFF);
+    outb(0xA1, 0xFF);
 
-    /* Enable UMIP/SMEP/SMAP/PCIDE and FPU before we install the IDT,
-     * so a #NM from an unexpected FPU instruction doesn't slip through
-     * the empty IDT window. */
+    /* Remap PIC to high vectors (0xE0-0xEF) so if any do leak through,
+     * they don't conflict with our IDT entries. */
+    outb(0x20, 0x11); io_wait();
+    outb(0xA0, 0x11); io_wait();
+    outb(0x21, 0xE0); io_wait();
+    outb(0xA1, 0xE8); io_wait();
+    outb(0x21, 4);    io_wait();
+    outb(0xA1, 2);    io_wait();
+    outb(0x21, 1);    io_wait();
+    outb(0xA1, 1);    io_wait();
+    outb(0x21, 0xFF);
+    outb(0xA1, 0xFF);
+
+    /* Use IMCR to disconnect the PIC from the CPU. */
+    outb(0x22, 0x70);
+    outb(0x23, 0x01);
+}
+
+void interrupt_init(void) {
+    gdt_init();
     x86_enable_cpu_features();
 
-    /* Mask everything on the PIC before installing handlers. */
-    pic_mask_all();
-    /* Remap master IRQs to 32..39 and slave IRQs to 40..47. */
-    pic_remap(X86_IRQ0_VECTOR, X86_IRQ8_VECTOR);
-    /* Mask everything again — pic_remap restored the prior masks, but
-     * we want a known-clean state. */
-    pic_mask_all();
+    /* Disconnect the 8259 PIC from the CPU and switch to APIC mode. */
+    pic_disconnect();
 
     /* Install and load the IDT. */
     idt_init();
 
-    /* Unmask the spurious-IRQ line (IRQ7) so the PIC stays stable if
-     * it fires a spurious interrupt. */
-    pic_unmask(X86_SPURIOUS_IRQ);
+    /* Bring up the LAPIC. */
+    lapic_init();
 
-    logk(KERN_INFO "IRQ: x86_64 IDT loaded (256 vectors), PIC remapped to %d..%d\n",
-           X86_IRQ0_VECTOR, X86_IRQ8_VECTOR + 7);
+    /* Bring up the IOAPIC. */
+    ioapic_init();
+
+    logk(KERN_INFO "IRQ: x86_64 LAPIC+IOAPIC mode, IDT loaded (256 vectors)\n");
 }
 
 void interrupt_eoi(uint32_t vector) {
     if (vector < 32) {
-        /* CPU exception — nothing to EOI to the PIC. */
         return;
     }
-    if (vector < 48) {
-        pic_eoi((uint8_t)(vector - X86_IRQ0_VECTOR));
-        return;
-    }
-    /* Higher vectors belong to the I/O APIC space; the I/O APIC driver
-     * would EOI them via the local APIC. Not yet wired up. */
+    lapic_eoi();
 }

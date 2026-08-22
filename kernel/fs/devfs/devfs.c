@@ -17,23 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * devfs — /dev tree backed by driver callbacks.
- *
- * Each entry stores three function pointers (read/write/ioctl) that
- * are invoked directly from the VFS layer. We do not buffer anything
- * here; callers are expected to handle their own buffering.
- *
- * Built-in nodes created on mount:
- *   /dev/null   — read returns 0, write discards
- *   /dev/zero   — read returns zeroes, write discards
- *   /dev/tty    — proxy to the active TTY device
- *   /dev/ttyS0  — serial console (when present)
- *   /dev/fb0    — framebuffer (when present)
- *
- * Drivers can register additional nodes via devfs_register_chardev().
- */
-
 #include <stdint.h>
 #include "kernel/fs/devfs.h"
 #include "kernel/fs/vfs.h"

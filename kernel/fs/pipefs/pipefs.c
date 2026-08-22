@@ -17,19 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * pipefs -- anonymous pipes for shell pipelines.
- *
- * A pipe is a fixed-size ring buffer with two endpoints: a read end
- * and a write end. Reads block (yield) when the buffer is empty;
- * writes block when the buffer is full. There's no filesystem path --
- * pipe_create() returns two fds that share a single pipe object.
- *
- * The ring buffer size is 4 KiB (one page), which is small but enough
- * for typical `cmd1 | cmd2` usage where cmd1 produces output faster
- * than cmd2 consumes it.
- */
-
 #include <stdint.h>
 #include <stdbool.h>
 #include "kernel/fs/vfs.h"

@@ -17,21 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Flattened Device Tree (FDT / DTB) parser.
- *
- * This module is the single source of truth for "where is device X?" on
- * aarch64 and riscv64. It replaces the previous practice of hard-coding
- * QEMU-virt MMIO base addresses (e.g. 0x09000000 for the PL011 UART on
- * aarch64, 0x10000000 for the NS16550 UART on riscv64) in arch headers.
- *
- * The DTB is handed to us by Limine via the `limine_dtb_request`. We parse
- * the binary FDT format (magic 0xd00dfeed) directly, without any external
- * libfdt dependency, so the kernel remains freestanding.
- *
- * Reference: Devicetree Specification v0.4.
- */
-
 #ifndef FDT_H
 #define FDT_H
 

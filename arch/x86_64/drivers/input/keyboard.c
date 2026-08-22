@@ -17,23 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * PS/2 keyboard driver implementation.
- *
- * Scan Code Set 1 make-code -> ASCII table. We handle:
- *   - Letters a-z (with Shift and CapsLock)
- *   - Digits 0-9 (with Shift for symbols)
- *   - Common punctuation
- *   - Enter, Backspace, Space, Tab, Escape
- *   - Arrow keys (extended, 0xE0-prefixed) -> ANSI escape sequences
- *   - Home, End, Delete, PageUp, PageDown
- *   - Ctrl+key combinations (Ctrl+C = 0x03, Ctrl+D = 0x04, etc.)
- *
- * Decoded characters are pushed into the unified TTY input ring
- * (tty_input_push) so both the keyboard and serial port feed the
- * same buffer.
- */
-
 #include <stdint.h>
 #include "drivers/input/keyboard.h"
 #include "drivers/port/port.h"
@@ -243,23 +226,65 @@ static void handle_scancode(uint8_t code) {
 
 int keyboard_irq_handler(void *ctx) {
     (void)ctx;
-    /* Read the scan code from the data port. */
     uint8_t code = inb(KBD_DATA);
     handle_scancode(code);
     return IRQ_HANDLED;
 }
 
-void keyboard_init(void) {
-    /* Clear any pending data. */
+/* Wait until i8042 input buffer is empty (controller ready to accept). */
+static void kbd_wait_write(void) {
+    int timeout = 100000;
+    while ((inb(KBD_STATUS) & KBD_STAT_IN_BUF) && --timeout) {}
+}
+
+/* Wait until i8042 output buffer has data (response available). */
+static void kbd_wait_read(void) {
+    int timeout = 100000;
+    while (!(inb(KBD_STATUS) & KBD_STAT_OUT_BUF) && --timeout) {}
+}
+
+/* Flush any pending data from the output buffer. */
+static void kbd_flush(void) {
     while (inb(KBD_STATUS) & KBD_STAT_OUT_BUF) {
         inb(KBD_DATA);
     }
+}
 
-    /* Enable keyboard scanning. */
-    while (inb(KBD_STATUS) & KBD_STAT_IN_BUF) {}
-    outb(KBD_DATA, 0xF4);  /* enable scanning */
+void keyboard_init(void) {
+    /* Disable both ports and flush. */
+    kbd_wait_write(); outb(KBD_CMD, 0xAD);  /* disable first port */
+    kbd_wait_write(); outb(KBD_CMD, 0xA7);  /* disable second port */
+    kbd_flush();
 
-    /* Register the IRQ1 handler (vector 33 after PIC remap). */
+    /* Read controller config. */
+    kbd_wait_write(); outb(KBD_CMD, 0x20);
+    kbd_wait_read();
+    uint8_t config = inb(KBD_DATA);
+
+    /* Set bit 0 (keyboard IRQ enable), clear bit 1 (mouse IRQ),
+     * set bit 2 (system flag). Don't touch bits 3,6,7. */
+    config |= 0x01;
+    config &= ~0x02;
+    config |= 0x04;
+
+    /* Write config: command 0x60 to port 0x64, then data to 0x60.
+     * Must flush between command and data to avoid corruption. */
+    kbd_wait_write(); outb(KBD_CMD, 0x60);
+    kbd_flush();                       /* clear any stray data */
+    kbd_wait_write(); outb(KBD_DATA, config);
+
+    /* Re-enable first port. */
+    kbd_wait_write(); outb(KBD_CMD, 0xAE);
+
+    /* Reset keyboard and enable scanning. */
+    kbd_wait_write(); outb(KBD_DATA, 0xFF);  /* reset */
+    kbd_wait_read(); inb(KBD_DATA);          /* ACK */
+    kbd_wait_read(); inb(KBD_DATA);          /* 0xAA = self-test passed */
+
+    kbd_wait_write(); outb(KBD_DATA, 0xF4);  /* enable scanning */
+    kbd_wait_read(); inb(KBD_DATA);          /* ACK */
+
+    /* Register the IRQ1 handler. */
     interrupt_register(33, keyboard_irq_handler, NULL);
 
     logk(KERN_INFO "KBD: PS/2 keyboard initialised\n");

@@ -17,35 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Framebuffer console driver — industrial-grade terminal emulation.
- *
- * Design (modeled on Linux 1.0's fbcon + vt.c):
- *
- *   1. Cell grid: the screen is divided into a grid of fixed-size cells
- *      (CHAR_W x CHAR_H pixels). Each cell stores a character + colour
- *      attribute. This is the "screen buffer" — analogous to Linux's
- *      vc_screenbuf. All rendering reads from this grid, so cursor
- *      inversion and scrolling are trivial.
- *
- *   2. Inverse cursor: when the cursor is on, the cell under it is
- *      re-rendered with foreground/background swapped. The stored cell
- *      content is NOT modified — only the pixel output. When the cursor
- *      moves or blinks off, we re-render the original cell.
- *
- *   3. Blink: the timer IRQ calls screen_blink_tick() every tick. Every
- *      BLINK_PERIOD ticks the cursor toggles. Re-rendering only the
- *      affected cell keeps the cost negligible.
- *
- *   4. Scrolling: when the cursor advances past the bottom row, every
- *      row's cell data is shifted up by one, the bottom row is cleared,
- *      and the whole grid is re-rendered. This is O(rows*cols) but
- *      happens rarely.
- *
- *   5. ANSI SGR colours: the current foreground colour is tracked and
- *      stored per-cell, so re-renders preserve colours.
- */
-
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>

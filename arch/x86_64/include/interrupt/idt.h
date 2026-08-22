@@ -125,11 +125,4 @@ void x86_enable_cpu_features(void);
 /* The asm trampolines call this; defined in interrupt.c. */
 void isr_handler_c(struct interrupt_frame *frame);
 
-/* PIC (8259) helpers. */
-void pic_remap(int offset1, int offset2);
-void pic_eoi(uint8_t irq);
-void pic_mask_all(void);
-void pic_mask(uint8_t irq);
-void pic_unmask(uint8_t irq);
-
 #endif

@@ -17,36 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Initramfs: cpio "newc" format parser.
- *
- * The cpio newc format is a sequence of entries, each consisting of:
- *
- *   struct cpio_newc_header {
- *       char c_magic[6];       // "070701"
- *       char c_ino[8];
- *       char c_mode[8];
- *       char c_uid[8];
- *       char c_gid[8];
- *       char c_nlink[8];
- *       char c_mtime[8];
- *       char c_filesize[8];
- *       char c_devmajor[8];
- *       char c_devminor[8];
- *       char c_rdevmajor[8];
- *       char c_rdevminor[8];
- *       char c_namesize[8];
- *       char c_check[8];
- *   };
- *   // name (namesize bytes, NUL-terminated, padded to 4-byte boundary)
- *   // file data (filesize bytes, padded to 4-byte boundary)
- *
- * The archive ends with an entry named "TRAILER!!!".
- *
- * All fields are ASCII hex (lowercase). We parse them into a flat list
- * of (name, data, size) entries and expose them as a VFS mount.
- */
-
 #include <stdint.h>
 #include "kernel/fs/initramfs.h"
 #include "kernel/fs/vfs.h"

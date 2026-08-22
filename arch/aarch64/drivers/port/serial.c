@@ -17,17 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * PL011 PrimeCell UART driver (aarch64).
- *
- * The base address is no longer a #define constant. It is obtained at
- * boot from the device tree (see platdev.c) and passed in as an opaque
- * `serial_port_t` handle.
- *
- * Register definitions follow the ARM PrimeCell PL011 Technical Reference
- * Manual (DDI0183). The same block is used by QEMU's `virt` machine.
- */
-
 #include <stdint.h>
 #include "drivers/port/port.h"
 #include "drivers/port/serial.h"

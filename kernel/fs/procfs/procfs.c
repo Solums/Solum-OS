@@ -17,29 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * procfs — dynamic process information filesystem.
- *
- * Mounted at /System/Process. Layout:
- *
- *   /System/Process/
- *     version       — kernel version
- *     meminfo        — memory usage
- *     uptime         — scheduler ticks
- *     cpuinfo        — CPU info
- *     hostname       — system hostname
- *     0/             — per-PID directory (idle)
- *       status       — pid, name, state, cwd
- *     1/             — per-PID directory (shell)
- *       status
- *     ...
- *
- * Per-PID directories and their files are generated dynamically during
- * lookup and readdir — they do not exist as static vnodes. The lookup
- * function checks if a name is a numeric PID, and if so creates a
- * directory vnode with a "status" child on the fly.
- */
-
 #include <stdint.h>
 #include "kernel/fs/procfs.h"
 #include "kernel/fs/vfs.h"

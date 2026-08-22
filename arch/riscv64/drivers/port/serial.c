@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2025 Roy Royty@hotmail.com
+ * Copyright (C) 2025 Roy Roy123ty@hotmail.com
  *
  * This file is part of Solum OS
  *
@@ -15,18 +15,6 @@
  *
  * You should have received a copy of the GNU General Public License
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
- */
-
-/*
- * NS16550A-compatible UART driver (riscv64).
- *
- * The base address used to be hard-coded to 0x10000000, which only
- * happens to be correct for QEMU's `virt` machine. It is now obtained
- * from the device tree at boot via platdev.c.
- *
- * The NS16550A register file is byte-addressable. We use the THRE bit
- * of the LSR (Line Status Register) to know when the TX holding
- * register can accept another byte.
  */
 
 #include "drivers/port/port.h"

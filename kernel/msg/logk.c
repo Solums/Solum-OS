@@ -17,13 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Kernel logging subsystem.
- *
- * TTY: only level <= KERN_ERR (0-3) goes to console.
- * Log file: ALL levels go to /System/Log/kernel.log after logk_init().
- */
-
 #include "kernel/msg/printk.h"
 #include "kernel/msg/vsnprintk.h"
 #include "drivers/tty.h"

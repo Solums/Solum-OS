@@ -17,24 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-/*
- * Physical Memory Manager (PMM).
- *
- * The PMM owns a bitmap covering all of physical RAM. Each bit tracks
- * one 4 KiB page: 0 = free, 1 = allocated. The bitmap is laid down
- * once at boot from the Limine memory map, marking every usable region
- * as free and every reserved/reclaimable/kernel region as in-use.
- *
- * Allocator strategy: linear first-fit scan from the last allocation
- * point. Good enough for a boot-time kernel; we can swap in a buddy
- * allocator later without changing the public API.
- *
- * On aarch64 and riscv64 the device tree's memory nodes are also
- * consulted so the bitmap reflects the true top-of-RAM (Limine
- * normally does this for us, but the DTB is the authoritative source
- * when Limine's memmap is sparse).
- */
-
 #ifndef PMM_H
 #define PMM_H
 
